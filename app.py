@@ -20,7 +20,6 @@ if 'prevzemnica' not in st.session_state: st.session_state.prevzemnica = None
 if 'racun' not in st.session_state: st.session_state.racun = None
 if 'pdf_bytes' not in st.session_state: st.session_state.pdf_bytes = None
 
-# Inicializacija mapiranja in pakiranja z privzetimi vrednostmi
 if 'mapping' not in st.session_state:
     from sample_data import DEFAULT_MAPPING
     st.session_state.mapping = DEFAULT_MAPPING
@@ -28,7 +27,6 @@ if 'packaging' not in st.session_state:
     from sample_data import DEFAULT_PACKAGING
     st.session_state.packaging = DEFAULT_PACKAGING
 
-# Pretvorba dict v DataFrame za urejanje (samo ob prvem zagonu ali spremembi)
 if 'mapping_df' not in st.session_state:
     st.session_state.mapping_df = pd.DataFrame(list(st.session_state.mapping.items()), columns=["Šifra dobavitelja", "Šifra naročnika"])
 if 'packaging_df' not in st.session_state:
@@ -41,34 +39,43 @@ tab1, tab2, tab3, tab4 = st.tabs(["📄 Nalaganje in urejanje", "🔗 Uparjanje 
 
 with tab1:
     col1, col2, col3 = st.columns(3)
+    
     with col1:
         st.markdown("**1. Naročilnica**")
-        st.text_area("Prilepite podatke iz ERP-ja", key="paste_nar", height=150)
-        if st.button("Uvozi naročilnico", key="btn_nar"): 
-            st.session_state.narocilnica = parse_pasted_text(st.session_state.paste_nar, "narocilnica")
+        paste_nar = st.text_area("Prilepite podatke iz ERP-ja", height=150, key="text_nar")
+        if st.button("Uvozi naročilnico", key="btn_nar"):
+            st.session_state.narocilnica = parse_pasted_text(paste_nar, "narocilnica")
+            st.success("Naročilnica uvožena!")
             
     with col2:
         st.markdown("**2. Prevzemnica**")
-        st.text_area("Prilepite podatke", key="paste_prev", height=150)
-        if st.button("Uvozi prevzemnico", key="btn_prev"): 
-            st.session_state.prevzemnica = parse_pasted_text(st.session_state.paste_prev, "narocilnica")
+        paste_prev = st.text_area("Prilepite podatke", height=150, key="text_prev")
+        if st.button("Uvozi prevzemnico", key="btn_prev"):
+            st.session_state.prevzemnica = parse_pasted_text(paste_prev, "prevzemnica")
+            st.success("Prevzemnica uvožena!")
             
     with col3:
         st.markdown("**3. Račun**")
-        uploaded_pdf = st.file_uploader("Naloži PDF računa", type=["pdf"])
+        uploaded_pdf = st.file_uploader("Naloži PDF računa", type=["pdf"], key="file_rac")
         if uploaded_pdf:
             st.session_state.pdf_bytes = uploaded_pdf.getvalue()
             st.session_state.racun = parse_uploaded_file(uploaded_pdf, "racun")
-        st.text_area("ALI prilepite podatke", key="paste_rac", height=100)
-        if st.button("Uvozi račun iz besedila", key="btn_rac"): 
-            st.session_state.racun = parse_pasted_text(st.session_state.paste_rac, "racun")
+            st.success("Račun uspešno prebran iz PDF-ja!")
+            
+        paste_rac = st.text_area("ALI prilepite podatke", height=100, key="text_rac")
+        if st.button("Uvozi račun iz besedila", key="btn_rac"):
+            st.session_state.racun = parse_pasted_text(paste_rac, "racun")
+            st.success("Račun uvožen!")
+
+    st.markdown("---")
+    if st.button("📊 IZRAČUNAJ UJEMANJE (Pojdi na rezultate)", type="primary", use_container_width=True):
+        # Preklop na zavihek z rezultati ni neposredno podprt, zato samo prikažemo sporočilo
+        st.info("Podatki so pripravljeni. Kliknite na zavihek **📊 Rezultati** zgoraj, da vidite primerjavo.")
 
 with tab2:
     st.markdown("#### Uparjanje šifrantov (Dobavitelj -> Naročnik)")
-    # Shranimo urejeno tabelo nazaj v session_state
     edited_mapping = st.data_editor(st.session_state.mapping_df, num_rows="dynamic", use_container_width=True, key="editor_mapping")
     
-    # Varno posodabljanje slovarja (preveri, ali stolpca sploh obstajata)
     if "Šifra dobavitelja" in edited_mapping.columns and "Šifra naročnika" in edited_mapping.columns:
         st.session_state.mapping = dict(zip(
             edited_mapping["Šifra dobavitelja"].astype(str), 
@@ -79,9 +86,7 @@ with tab3:
     st.markdown("#### Pravila pakiranja")
     edited_packaging = st.data_editor(st.session_state.packaging_df, num_rows="dynamic", use_container_width=True, key="editor_packaging")
     
-    # Varno posodabljanje slovarja
     if "Šifra dobavitelja" in edited_packaging.columns and "Faktor" in edited_packaging.columns:
-        # Pretvorimo faktor v float, da ne pride do napak pri matematicnih operacijah
         try:
             faktors = pd.to_numeric(edited_packaging["Faktor"], errors='coerce').fillna(1.0)
             st.session_state.packaging = dict(zip(
@@ -107,7 +112,6 @@ with tab4:
             
             st.markdown("---")
             
-            # Klic matcherja z trenutnimi pravili
             result = three_way_match(nar, prev, rac, st.session_state.mapping, st.session_state.packaging)
             
             rows = []
