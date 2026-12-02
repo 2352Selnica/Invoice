@@ -1,6 +1,5 @@
 import streamlit as st
 import pandas as pd
-import io
 from matcher import three_way_match
 from parsers import parse_uploaded_file
 
@@ -66,7 +65,7 @@ with st.expander("📁 Nalaganje in urejanje dokumentov", expanded=(st.session_s
             st.session_state.racun = RACUN
 
     # --- Urejanje naloženih podatkov ---
- if st.session_state.narocilnica or st.session_state.racun:
+    if st.session_state.narocilnica or st.session_state.racun:
         st.markdown("---")
         st.markdown("#### ✏️ Ročno urejanje podatkov")
         
@@ -81,6 +80,7 @@ with st.expander("📁 Nalaganje in urejanje dokumentov", expanded=(st.session_s
             df_rac = pd.DataFrame(st.session_state.racun["postavke"])
             edited_rac = st.data_editor(df_rac, num_rows="dynamic", key="edit_rac")
             st.session_state.racun["postavke"] = edited_rac.to_dict("records")
+
 # ---------------- GLAVNI PRIKAZ ----------------
 if st.session_state.racun and st.session_state.narocilnica and st.session_state.prevzemnica:
     nar = st.session_state.narocilnica
@@ -104,11 +104,11 @@ if st.session_state.racun and st.session_state.narocilnica and st.session_state.
     # 3 Kartice
     k1, k2, k3 = st.columns(3)
     with k1:
-        st.markdown(f"<div class='card'><h4>Naročilnica <span class='badge badge-po'>PO</span></h4><div style='font-weight:700'>{nar['st_dokumenta']}</div><hr style='margin:8px 0'><div style='font-size:12px;color:#777'>Naročilo</div><div class='val'>{nar['znesek_brez_ddv']:,.2f} EUR</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='card'><h4>Naročilnica <span class='badge badge-po'>PO</span></h4><div style='font-weight:700'>{nar.get('st_dokumenta', '-')}</div><hr style='margin:8px 0'><div style='font-size:12px;color:#777'>Naročilo</div><div class='val'>{nar.get('znesek_brez_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
     with k2:
-        st.markdown(f"<div class='card'><h4>Prevzemnica <span class='badge badge-gr'>GR</span></h4><div style='font-weight:700'>{prev['st_dokumenta']}</div><hr style='margin:8px 0'><div style='font-size:12px;color:#777'>Prejeto</div><div class='val'>{nar['znesek_brez_ddv'] * 0.985:,.2f} EUR</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='card'><h4>Prevzemnica <span class='badge badge-gr'>GR</span></h4><div style='font-weight:700'>{prev.get('st_dokumenta', '-')}</div><hr style='margin:8px 0'><div style='font-size:12px;color:#777'>Prejeto</div><div class='val'>{nar.get('znesek_brez_ddv', 0) * 0.985:,.2f} EUR</div></div>", unsafe_allow_html=True)
     with k3:
-        st.markdown(f"<div class='card'><h4>Račun dobavitelja <span class='badge badge-inv'>INV</span></h4><div style='font-weight:700'>{rac['st_dokumenta']}</div><hr style='margin:8px 0'><div style='font-size:12px;color:#777'>Za plačilo</div><div class='val'>{rac['znesek_z_ddv']:,.2f} EUR</div></div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='card'><h4>Račun dobavitelja <span class='badge badge-inv'>INV</span></h4><div style='font-weight:700'>{rac.get('st_dokumenta', '-')}</div><hr style='margin:8px 0'><div style='font-size:12px;color:#777'>Za plačilo</div><div class='val'>{rac.get('znesek_z_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
 
     # Rezultat
     result = three_way_match(nar, prev, rac)
@@ -124,11 +124,11 @@ if st.session_state.racun and st.session_state.narocilnica and st.session_state.
         razlika_cene = cena_rac - cena_nar
         
         rows.append({
-            "POZ": rp["poz"],
-            "OPIS": f"{n.get('naziv','?')} / {rp['naziv']}",
+            "POZ": rp.get("poz", "-"),
+            "OPIS": f"{n.get('naziv','?')} / {rp.get('naziv', '?')}",
             "NAROČENO": f"{n.get('kolicina','-')} {n.get('em','')}",
             "PREVZETO": f"{p.get('kolicina','-')} {p.get('em','')}",
-            "RAČUN": f"{rp['kolicina']} {rp['em']}",
+            "RAČUN": f"{rp.get('kolicina','-')} {rp.get('em','')}",
             "CENA NAROČILA": f"{cena_nar:.2f} €",
             "CENA RAČUNA": f"{cena_rac:.2f} €",
             "RAZLIKA CENE": f"{razlika_cene:+.2f} €",
@@ -146,12 +146,12 @@ if st.session_state.racun and st.session_state.narocilnica and st.session_state.
     label_map = {"ujemanje": "✓ Ujemanje", "manjka_na_racunu": "✗ Manjka na računu", "odstopanje_kolicine": "✗ Odstopanje v količini", "poimenovanje": "⚠ Poimenovanje / Pakiranje", "napaka": "✗ Napaka"}
     df["STATUS"] = df["STATUS"].map(label_map)
 
-    # Uporaba .map namesto .applymap
+    # Uporaba .map namesto .applymap (za novejši pandas)
     styled = df.style.map(lambda v: color_status({v2: k for k, v2 in label_map.items()}.get(v, "")), subset=["STATUS"])
     st.dataframe(styled, use_container_width=True, hide_index=True)
 
     # Opozorilo
-    st.markdown(f"<div style='background:#fff4d6;border-left:4px solid #d69e00;padding:10px 14px;border-radius:6px;margin-top:10px;font-size:13px;'>⚠️ <b>Skupna razlika med naročilom in računom:</b> {result['skupna_razlika_eur']:+,.2f} EUR.</div>", unsafe_allow_html=True)
+    st.markdown(f"<div style='background:#fff4d6;border-left:4px solid #d69e00;padding:10px 14px;border-radius:6px;margin-top:10px;font-size:13px;'>⚠️ <b>Skupna razlika med naročilom in računom:</b> {result.get('skupna_razlika_eur', 0):+,.2f} EUR.</div>", unsafe_allow_html=True)
 
     # Gumbi
     b1, b2, b3 = st.columns([1, 1, 1])
