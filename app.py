@@ -34,13 +34,13 @@ st.markdown("### Finančni portal · 3-smerno ujemanje (Three-Way Match)")
 
 # ---------------- ZAVIHKI ZA NALAGANJE ----------------
 with st.expander("📁 Nalaganje in urejanje dokumentov", expanded=(st.session_state.racun is None)):
-    st.info("Naložite dokumente (CSV ali Excel). Za testiranje lahko uporabite spodnje gumbe za nalaganje vzorčnih podatkov.")
+    st.info("Naložite dokumente (CSV, Excel ali PDF). Za testiranje lahko uporabite spodnje gumbe za nalaganje vzorčnih podatkov. **Opozorilo:** Ekstrakcija iz PDF-jev je heuristična in lahko zahteva ročni popravek v tabeli spodaj.")
     
     col1, col2, col3 = st.columns(3)
     
     with col1:
         st.markdown("**1. Naročilnica**")
-        file_nar = st.file_uploader("Naloži naročilnico", type=["csv", "xlsx"], key="up_nar")
+        file_nar = st.file_uploader("Naloži naročilnico", type=["csv", "xlsx", "pdf"], key="up_nar")
         if file_nar:
             st.session_state.narocilnica = parse_uploaded_file(file_nar, doc_type="narocilnica")
         if st.button("Uporabi vzorec naročilnice"):
@@ -49,7 +49,7 @@ with st.expander("📁 Nalaganje in urejanje dokumentov", expanded=(st.session_s
             
     with col2:
         st.markdown("**2. Prevzemnica**")
-        file_prev = st.file_uploader("Naloži prevzemnico", type=["csv", "xlsx"], key="up_prev")
+        file_prev = st.file_uploader("Naloži prevzemnico", type=["csv", "xlsx", "pdf"], key="up_prev")
         if file_prev:
             st.session_state.prevzemnica = parse_uploaded_file(file_prev, doc_type="prevzemnica")
         if st.button("Uporabi vzorec prevzemnice"):
@@ -58,7 +58,7 @@ with st.expander("📁 Nalaganje in urejanje dokumentov", expanded=(st.session_s
             
     with col3:
         st.markdown("**3. Račun**")
-        file_rac = st.file_uploader("Naloži račun", type=["csv", "xlsx"], key="up_rac")
+        file_rac = st.file_uploader("Naloži račun", type=["csv", "xlsx", "pdf"], key="up_rac")
         if file_rac:
             st.session_state.racun = parse_uploaded_file(file_rac, doc_type="racun")
         if st.button("Uporabi vzorec računa"):
@@ -66,7 +66,7 @@ with st.expander("📁 Nalaganje in urejanje dokumentov", expanded=(st.session_s
             st.session_state.racun = RACUN
 
     # --- Urejanje naloženih podatkov ---
-    if st.session_state.narocilnica or st.session_state.racun:
+ if st.session_state.narocilnica or st.session_state.racun:
         st.markdown("---")
         st.markdown("#### ✏️ Ročno urejanje podatkov")
         
@@ -81,7 +81,6 @@ with st.expander("📁 Nalaganje in urejanje dokumentov", expanded=(st.session_s
             df_rac = pd.DataFrame(st.session_state.racun["postavke"])
             edited_rac = st.data_editor(df_rac, num_rows="dynamic", key="edit_rac")
             st.session_state.racun["postavke"] = edited_rac.to_dict("records")
-
 # ---------------- GLAVNI PRIKAZ ----------------
 if st.session_state.racun and st.session_state.narocilnica and st.session_state.prevzemnica:
     nar = st.session_state.narocilnica
