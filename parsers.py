@@ -28,7 +28,7 @@ def parse_uploaded_file(uploaded_file, doc_type="racun"):
     for col in required_cols:
         if col not in df.columns:
             # Če manjka, nastavi privzeto vrednost, da ne pride do napake
-            df[col] = 0 if col in ["kolicina", "cena", "ddv"] else "-"
+            df[col] = 0 if col in ["kolicina", "cena"] else "-"
             
     postavke = df.to_dict("records")
     
