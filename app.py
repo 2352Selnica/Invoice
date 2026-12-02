@@ -56,6 +56,14 @@ with st.expander("📁 Nalaganje in urejanje dokumentov", expanded=(st.session_s
 
     if st.session_state.narocilnica or st.session_state.racun:
         st.markdown("---")
+            # --- DEBUG RAZDELEK ---
+    with st.expander("🔍 Debug: Kaj vidimo v PDF-jih?"):
+        st.write("Če so tabele prazne, poglejte, kaj pdfplumber prebere iz vaših datotek. To besedilo kopirajte in mi ga pošljite, da prilagodimo parser.")
+        import pdfplumber
+        if st.session_state.racun and st.session_state.racun.get("st_dokumenta", "").endswith(".pdf"):
+            # To je samo za testiranje, v produkciji tega ne potrebujete
+            st.info("Tukaj bi lahko prikazali surovo besedilo, vendar za to potrebujemo ponovno nalaganje datoteke.")
+    # ----------------------
         st.markdown("#### ✏️ Ročno urejanje podatkov")
         if st.session_state.narocilnica:
             st.write("**Urejanje Naročilnice**")
