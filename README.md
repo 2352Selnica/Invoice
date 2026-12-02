@@ -1,4 +1,4 @@
-# Three-Way Match (3-smerno ujemanje)
+# LIKVIDATOR
 
 Aplikacija za primerjavo **Naročilnice**, **Prevzemnice** in **Računa** dobavitelja.
 Zgrajena s Streamlit. Namenjena ročnemu testiranju in kasnejši integraciji z IS.
