@@ -127,7 +127,7 @@ with left:
     }
     df["STATUS"] = df["STATUS"].map(label_map)
 
-    styled = df.style.applymap(
+    styled = df.style.map(
         lambda v: color_status(
             {v2: k for k, v2 in label_map.items()}.get(v, "")
         ),
