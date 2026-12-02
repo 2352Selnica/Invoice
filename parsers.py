@@ -2,18 +2,6 @@ import pandas as pd
 import pdfplumber
 import re
 
-def load_narocilnica(source="sample"):
-    from sample_data import NAROCILNICA
-    return NAROCILNICA
-
-def load_prevzemnica(source="sample"):
-    from sample_data import PREVZEMNICA
-    return PREVZEMNICA
-
-def load_racun(source="sample"):
-    from sample_data import RACUN
-    return RACUN
-
 def parse_uploaded_file(uploaded_file, doc_type="racun"):
     filename = uploaded_file.name.lower()
     
@@ -25,11 +13,11 @@ def parse_uploaded_file(uploaded_file, doc_type="racun"):
             df = pd.read_excel(uploaded_file)
             return _process_dataframe(df, uploaded_file.name)
         elif filename.endswith('.pdf'):
-            return _parse_pdf(uploaded_file, doc_type)
+            return _parse_pdf_advanced(uploaded_file, doc_type)
         else:
             return _empty_document(uploaded_file.name)
     except Exception as e:
-        print(f"Napaka: {e}")
+        print(f"Napaka pri branju: {e}")
         return _empty_document(uploaded_file.name)
 
 def _process_dataframe(df, filename):
@@ -54,51 +42,41 @@ def _process_dataframe(df, filename):
         "postavke": df.to_dict("records"),
     }
 
-def _parse_pdf(pdf_file, doc_type):
+def _parse_pdf_advanced(pdf_file, doc_type):
     rows = []
     znesek_za_placilo = 0.0
+    raw_text_preview = "" # Za debug
     
     with pdfplumber.open(pdf_file) as pdf:
         for page in pdf.pages:
-            # 1. Poskusi najti skupni znesek v besedilu
             text = page.extract_text()
-            if text:
-                # Iskanje vzorcev kot so "Za plačilo: 6.115,21 EUR" ali "Znesek za plačilo v EUR 6.115,21"
-                matches = re.findall(r'(?:za plačilo|znesek za plačilo)[^\d]*([\d.,]+)', text, re.IGNORECASE)
-                if matches:
-                    # Vzemi zadnji zadetek in ga pretvori v številko
-                    raw = matches[-1].replace('.', '').replace(',', '.')
-                    try:
-                        znesek_za_placilo = float(raw)
-                    except:
-                        pass
+            if not text:
+                continue
+            
+            raw_text_preview += text + "\n"
+            
+            # 1. Poskusi najti skupni znesek
+            matches = re.findall(r'(?:za plačilo|znesek za plačilo|skupaj za plačilo)[^\d]*([\d.,]+)', text, re.IGNORECASE)
+            if matches:
+                raw = matches[-1].replace('.', '').replace(',', '.')
+                try:
+                    znesek_za_placilo = float(raw)
+                except:
+                    pass
             
             # 2. Poskusi prebrati tabelo
             tables = page.extract_tables()
-            for table in tables:
-                for row in table:
-                    # Počisti vrstico (odstrani None in odvečne presledke)
-                    cleaned = [str(c).replace('\n', ' ').strip() if c else "" for c in row]
-                    
-                    # Preveri, ali je vrstica videti kot postavka (vsebuje vsaj 4 elemente in prvi element je številka)
-                    if len(cleaned) >= 4 and cleaned[0].isdigit():
-                        try:
-                            poz = int(cleaned[0])
-                            
-                            # Logika za različne tipe dokumentov
-                            if doc_type == "racun" or "račun" in pdf_file.name.lower():
-                                # Za račun (eRačun.PDF) - stolpci so drugačni
-                                # Poiščemo šifro, naziv, količino in ceno
-                                naziv = cleaned[1] if len(cleaned) > 1 else "Neznan artikel"
-                                # Količina je ponavadi v stolpcu 2 ali 3
-                                kolicina_str = cleaned[2] if len(cleaned) > 2 else "1"
-                                kolicina = float(kolicina_str.replace(',', '.')) if kolicina_str.replace(',', '.').replace('.', '').isdigit() else 1.0
-                                
-                                # Cena je ponavadi nekje na sredini/koncu
-                                # Poiščemo prvo številko, ki je videti kot cena (ima decimalke)
+            if tables:
+                for table in tables:
+                    for row in table:
+                        cleaned = [str(c).replace('\n', ' ').strip() if c else "" for c in row]
+                        if len(cleaned) >= 4 and cleaned[0].isdigit():
+                            try:
+                                poz = int(cleaned[0])
+                                # Poiščemo prvo številko, ki je videti kot cena
                                 cena = 0.0
-                                for val in cleaned[3:]:
-                                    # Preveri, če je val številka z decimalko
+                                kolicina = 1.0
+                                for val in cleaned[2:]:
                                     clean_val = val.replace('.', '').replace(',', '.')
                                     try:
                                         c = float(clean_val)
@@ -107,58 +85,44 @@ def _parse_pdf(pdf_file, doc_type):
                                             break
                                     except:
                                         continue
-                                        
-                                rows.append({
-                                    "poz": poz,
-                                    "sifra": cleaned[2] if len(cleaned) > 2 else "-",
-                                    "naziv": naziv,
-                                    "kolicina": kolicina,
-                                    "em": "KOS",
-                                    "cena": cena,
-                                })
-                            else:
-                                # Za naročilnico in prevzemnico (Naročilnica.pdf, Prejemnica.pdf)
-                                # Struktura: Poz, Naziv, Ident, Katalog, EM, Količina, Cena...
-                                naziv = cleaned[1] if len(cleaned) > 1 else "Neznan artikel"
-                                # Poiščemo količino in ceno v preostalih stolpcih
-                                stevilke = []
-                                for val in cleaned[2:]:
-                                    clean_val = val.replace('.', '').replace(',', '.')
-                                    try:
-                                        stevilke.append(float(clean_val))
-                                    except:
-                                        pass
                                 
-                                if len(stevilke) >= 2:
-                                    kolicina = stevilke[0]
-                                    cena = stevilke[1]
-                                elif len(stevilke) == 1:
-                                    kolicina = stevilke[0]
-                                    cena = 0.0
-                                else:
-                                    kolicina = 1.0
-                                    cena = 0.0
+                                naziv = cleaned[1] if len(cleaned) > 1 else "Neznan artikel"
+                                rows.append({"poz": poz, "sifra": "-", "naziv": naziv, "kolicina": kolicina, "em": "KOS", "cena": cena})
+                            except:
+                                continue
 
-                                rows.append({
-                                    "poz": poz,
-                                    "sifra": "-",
-                                    "naziv": naziv,
-                                    "kolicina": kolicina,
-                                    "em": "KOS",
-                                    "cena": cena,
-                                })
-                        except Exception as e:
-                            continue # Preskoči vrstico, če je ne moremo pravilno prebrati
+            # 3. Če tabela ne uspe, poskusi z besedilom (vrstica po vrstica)
+            if not rows:
+                lines = text.split('\n')
+                for line in lines:
+                    # Vzorec: številka (poz), nato besedilo, nato številke
+                    match = re.match(r'^(\d+)\s+(.*?)(?:\s+(\d+[.,]?\d*))?$', line.strip())
+                    if match:
+                        poz = int(match.group(1))
+                        rest = match.group(2).strip()
+                        
+                        # Poišči vse številke v vrstici
+                        numbers = re.findall(r'\d+[.,]?\d*', rest)
+                        if numbers:
+                            cena_str = numbers[-1].replace(',', '.')
+                            try:
+                                cena = float(cena_str)
+                                # Če je cena 0, jo poskusi najti drugje
+                                if cena == 0 and len(numbers) > 1:
+                                     cena = float(numbers[-2].replace(',', '.'))
+                                
+                                # Naziv je vse pred zadnjo številko
+                                naziv = re.sub(r'\d+[.,]?\d*$', '', rest).strip()
+                                rows.append({"poz": poz, "sifra": "-", "naziv": naziv, "kolicina": 1.0, "em": "KOS", "cena": cena})
+                            except:
+                                pass
 
-    # Če nismo našli zneska v besedilu, ga izračunamo iz postavk
+    # Če še vedno nimamo ničesar, vrni prazen
+    if not rows:
+        print("DEBUG: Surovo besedilo iz PDF-ja:\n", raw_text_preview[:2000])
+        
     if znesek_za_placilo == 0 and rows:
         znesek_za_placilo = sum([r["kolicina"] * r["cena"] for r in rows]) * 1.22
-    elif znesek_za_placilo == 0:
-        znesek_za_placilo = 0.0
-
-    if not rows:
-        # Če tabela ni bila najdena, poskusimo še z tekstovnim parserjem
-        rows = _fallback_text_parser(pdf_file)
 
     return {
         "st_dokumenta": pdf_file.name,
@@ -171,47 +135,5 @@ def _parse_pdf(pdf_file, doc_type):
         "postavke": rows,
     }
 
-def _fallback_text_parser(pdf_file):
-    """
-    Če pdfplumber ne najde tabele, poskusimo prebrati besedilo po vrsticah.
-    """
-    rows = []
-    with pdfplumber.open(pdf_file) as pdf:
-        for page in pdf.pages:
-            text = page.extract_text()
-            if not text:
-                continue
-            lines = text.split('\n')
-            for line in lines:
-                line = line.strip()
-                match = re.match(r'^(\d+)\s+(.*)', line)
-                if match:
-                    poz = match.group(1)
-                    rest = match.group(2)
-                    numbers = re.findall(r'\d+[.,]?\d*', rest)
-                    if len(numbers) >= 2:
-                        kolicina = numbers[-2]
-                        cena = numbers[-1]
-                        naziv = re.sub(r'\d+[.,]?\d*', '', rest).strip()
-                        naziv = re.sub(r'\s+', ' ', naziv).strip()
-                        rows.append({
-                            "poz": int(poz),
-                            "sifra": "-",
-                            "naziv": naziv if naziv else "Neznan artikel",
-                            "kolicina": kolicina,
-                            "em": "KOS",
-                            "cena": cena,
-                        })
-    return rows
-
 def _empty_document(filename):
-    return {
-        "st_dokumenta": filename,
-        "datum": "-",
-        "dobavitelj": "Neznan",
-        "kupec": "Neznan",
-        "znesek_brez_ddv": 0,
-        "znesek_ddv": 0,
-        "znesek_z_ddv": 0,
-        "postavke": [],
-    }
+    return {"st_dokumenta": filename, "datum": "-", "dobavitelj": "Neznan", "kupec": "Neznan", "znesek_brez_ddv": 0, "znesek_ddv": 0, "znesek_z_ddv": 0, "postavke": []}
