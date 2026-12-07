@@ -14,69 +14,63 @@ def parse_pasted_text(text, doc_type="racun"):
         if not line: continue
         
         # Poiščemo vrstice, ki se začnejo s številko (npr. "1", "2", ...)
-        # in imajo vsaj nekaj besedila
         match = re.match(r'^(\d+)\s+(.+)$', line)
         if match:
             poz = int(match.group(1))
             rest = match.group(2)
             
-            # Poiščemo vse številke v preostanku vrstice
-            # (uporabimo regex, ki prepozna decimalke z vejico ali piko)
-            numbers = re.findall(r'\b\d+[.,]?\d*\b', rest)
+            # Ker ima ERP vedno enake stolpce, vemo, da je cena zadnja številka z decimalko,
+            # količina pa prva številka z decimalko za besedo KOS.
+            # Poiščemo vse številke z decimalko (npr. 320,00 ali 0,38 ali 131,40)
+            decimal_numbers = re.findall(r'\b\d+[.,]\d{2}\b', rest)
             
-            # Če imamo vsaj 2 številki (količina in cena)
-            if len(numbers) >= 2:
+            if len(decimal_numbers) >= 2:
                 try:
-                    # Zadnja številka je ponavadi cena, predzadnja pa količina
-                    cena = float(numbers[-1].replace(',', '.'))
-                    kolicina = float(numbers[-2].replace(',', '.'))
+                    # Količina je običajno prva decimalka (npr. 320,00)
+                    kolicina = float(decimal_numbers[0].replace(',', '.'))
                     
-                    # Naziv je vse od začetka do prve številke
-                    naziv = re.sub(r'\d+[.,]?\d*', '', rest).strip()
-                    naziv = re.sub(r'\s+', ' ', naziv) # Počistimo presledke
+                    # Cena je zadnja decimalka v vrstici (npr. 131,40)
+                    cena = float(decimal_numbers[-1].replace(',', '.'))
                     
-                    # Če je naziv prazen, damo privzeto
+                    # Naziv artikla: poiščemo vse med šifro (druga številka) in besedo KOS
+                    # Najprej odstranimo začetno šifro (npr. 444383)
+                    rest_brez_sifre = re.sub(r'^\d+\s+', '', rest)
+                    
+                    # Vzamemo vse do besede "KOS"
+                    naziv_match = re.match(r'^(.*?)\s+KOS', rest_brez_sifre)
+                    if naziv_match:
+                        naziv = naziv_match.group(1).strip()
+                    else:
+                        # Če ni KOS, vzamemo vse do prve številke
+                        naziv = re.sub(r'\d+[.,]?\d*', '', rest_brez_sifre).strip()
+                    
                     if not naziv: naziv = "Neznan artikel"
                     
                     rows.append({
                         "poz": poz,
-                        "sifra": "-", # Šifre žal ne znamo izluščiti brez specifičnega formata
+                        "sifra": "-", 
                         "naziv": naziv,
                         "kolicina": kolicina,
                         "em": "KOS",
                         "cena": cena
                     })
-                except:
+                except Exception as e:
+                    print(f"Napaka pri vrstici '{line}': {e}")
                     continue
                     
-    # Če nismo našli ničesar, poskusimo še z razdelitvijo po tabulatorjih
-    if not rows:
-        for line in lines:
-            parts = re.split(r'\t+', line.strip())
-            if len(parts) >= 4 and parts[0].isdigit():
-                try:
-                    poz = int(parts[0])
-                    # Poskusimo najti količino in ceno
-                    nums = [p for p in parts if re.match(r'^\d+[.,]?\d*$', p.strip())]
-                    if len(nums) >= 2:
-                        rows.append({
-                            "poz": poz,
-                            "sifra": "-",
-                            "naziv": parts[2].strip() if len(parts) > 2 else "Neznan artikel",
-                            "kolicina": float(nums[0].replace(',', '.')),
-                            "em": "KOS",
-                            "cena": float(nums[-1].replace(',', '.'))
-                        })
-                except:
-                    continue
-
+    # Izračun skupnih zneskov
+    skupaj_brez_ddv = sum([r["kolicina"] * r["cena"] for r in rows])
+    
     return {
-        "st_dokumenta": "Ročni vnos", "datum": "-", "dobavitelj": "Neznan", "kupec": "Neznan",
-        "znesek_brez_ddv": sum([r["kolicina"] * r["cena"] for r in rows]),
-        "znesek_ddv": 0, "znesek_z_ddv": sum([r["kolicina"] * r["cena"] for r in rows]) * 1.22, 
+        "st_dokumenta": "Ročni vnos", 
+        "datum": "-", 
+        "dobavitelj": "Neznan", 
+        "kupec": "Neznan",
+        "znesek_brez_ddv": skupaj_brez_ddv,
+        "znesek_ddv": skupaj_brez_ddv * 0.22, 
+        "znesek_z_ddv": skupaj_brez_ddv * 1.22, 
         "postavke": rows,
     }
-
 def parse_uploaded_file(uploaded_file, doc_type="racun"):
     filename = uploaded_file.name.lower()
     try:
