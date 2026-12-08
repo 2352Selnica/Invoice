@@ -102,9 +102,73 @@ with tab4:
             with k3: st.markdown(f"<div class='card'><h4>Račun</h4><b>{rac.get('st_dokumenta', '-')}</b><hr><div class='val'>{rac.get('znesek_z_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
             
             st.markdown("---")
+            st.markdown("#### Vizualna primerjava po vaši logiki (Cena: NAR, Količina: PRE)")
+            
+            # Pripravimo slovarje, kjer je ključ KATALOŠKA ŠTEVILKA
+            nar_map = {str(p.get('sifra')): p for p in nar.get('postavke', [])}
+            prev_map = {str(p.get('sifra')): p for p in prev.get('postavke', [])}
+            rac_map = {str(p.get('sifra')): p for p in rac.get('postavke', [])}
+            
+            # Združimo vse kataloške številke
+            vse_sifre = sorted(set(list(nar_map.keys()) + list(prev_map.keys()) + list(rac_map.keys())))
+            
+            primerjava_rows = []
+            
+            for sifra in vse_sifre:
+                n = nar_map.get(sifra, {})
+                p = prev_map.get(sifra, {})
+                r = rac_map.get(sifra, {})
+                
+                # Pravila, ki ste jih določili:
+                naziv = r.get('naziv') or n.get('naziv') or p.get('naziv') or '-'
+                
+                # Cena iz Naročilnice
+                cena_nar = n.get('cena', '-')
+                # Količina iz Prevzemnice
+                kolicina_prev = p.get('kolicina', '-')
+                
+                # Podatki iz Računa (za primerjavo)
+                cena_rac = r.get('cena', '-')
+                kolicina_rac = r.get('kolicina', '-')
+                
+                primerjava_rows.append({
+                    "Kataloška": sifra,
+                    "Naziv": naziv,
+                    "Količina (PRE)": kolicina_prev,
+                    "Cena (NAR)": cena_nar,
+                    "Količina (RAČ)": kolicina_rac,
+                    "Cena (RAČ)": cena_rac
+                })
+                
+            if primerjava_rows:
+                df_primerjava = pd.DataFrame(primerjava_rows)
+                
+                # Barvanje neujemanj
+                def highlight_mismatch(row):
+                    styles = [''] * len(row)
+                    # Indeksi: 2=Kol PRE, 3=Cena NAR, 4=Kol RAČ, 5=Cena RAČ
+                    if str(row['Količina (PRE)']) != str(row['Količina (RAČ)']) and row['Količina (PRE)'] != '-':
+                        styles[2] = 'background-color: #ffcccc'
+                        styles[4] = 'background-color: #ffcccc'
+                    if str(row['Cena (NAR)']) != str(row['Cena (RAČ)']) and row['Cena (NAR)'] != '-':
+                        styles[3] = 'background-color: #ffcccc'
+                        styles[5] = 'background-color: #ffcccc'
+                    return styles
+
+                st.dataframe(
+                    df_primerjava.style.apply(highlight_mismatch, axis=1),
+                    use_container_width=True,
+                    hide_index=True
+                )
+                st.caption("Rdeče obarvane celice kažejo na neujemanje med dokumenti.")
+            else:
+                st.warning("Ni podatkov za primerjavo.")
+
+            # Tukaj se nadaljuje vaša originalna koda za three_way_match...
             result = three_way_match(nar, prev, rac, st.session_state.mapping, st.session_state.packaging)
             
             rows = []
+            # ... (ostanek vaše kode) ...
             for r in result["postavke"]:
                 n = r["narocilo"] or {}
                 p = r["prevzem"] or {}
