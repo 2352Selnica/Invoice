@@ -98,7 +98,7 @@ with tab4:
         with left_col:
             k1, k2, k3 = st.columns(3)
             with k1: st.markdown(f"<div class='card'><h4>Naročilnica</h4><b>{nar.get('st_dokumenta', '-')}</b><hr><div class='val'>{nar.get('znesek_brez_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
-            with k2: st.markdown(f"<div class='card'><h4>Prevzemnica</h4><b>{prev.get('st_dokumenta', '-')}</b><hr><div class='val'>{nar.get('znesek_brez_ddv', 0) * 0.985:,.2f} EUR</div></div>", unsafe_allow_html=True)
+            with k2: st.markdown(f"<div class='card'><h4>Prevzemnica</h4><b>{prev.get('st_dokumenta', '-')}</b><hr><div class='val'>{prev.get('znesek_brez_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
             with k3: st.markdown(f"<div class='card'><h4>Račun</h4><b>{rac.get('st_dokumenta', '-')}</b><hr><div class='val'>{rac.get('znesek_z_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
             
             st.markdown("---")
