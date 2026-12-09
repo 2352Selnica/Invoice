@@ -23,31 +23,45 @@ def parse_pasted_text(text, doc_type):
             if match_doc:
                 st_dokumenta = match_doc.group(1)
         
-        # Iskanje postavk - univerzalni vzorec
-        # Poišče 6-mestno šifro, nato poljuben naziv, nato dve decimalki (količina, cena)
-        # Ta vzorec ignorira morebitne oznake (KOS, (A), sc=1kos) pred ali za šifro.
-        match = re.search(r'(\d{6})\s+(.+?)\s+(?:\(.*?\)\s+)?(?:\(.*?\)\s+)?(?:KOS|KOM)?\s*([\d.,]+)\s+([\d.,]+)', line)
+        # --- PAMETNEJŠE ISKANJE POSTAVK ---
+        # 1. Poiščemo 6-mestno šifro (npr. 113755 ali 147039)
+        match_sifra = re.search(r'\b(\d{6})\b', line)
         
-        if match:
-            sifra = match.group(1)
-            naziv = match.group(2).strip()
+        if match_sifra:
+            sifra = match_sifra.group(1)
             
-            # Počistimo naziv (odstranimo oklepaje in oznake)
-            naziv = re.sub(r'\(.*?\)', '', naziv).strip()
-            naziv = re.sub(r'sc=\d+kos', '', naziv, flags=re.IGNORECASE).strip()
+            # Vzamemo preostanek vrstice za šifro
+            preostanek = line[match_sifra.end():].strip()
             
-            try:
-                kolicina = float(match.group(3).replace('.', '').replace(',', '.'))
-            except:
-                kolicina = 0.0
+            # Iz preostanka poberemo samo decimalke (količina in cena sta običajno na koncu)
+            # Poiščemo vsa števila, ki imajo decimalko (npr. 12,00 ali 42,17 ali 12.00)
+            stevilke = re.findall(r'([\d]+[.,][\d]+)', preostanek)
+            
+            if len(stevilke) >= 2:
+                # Zadnji dve števili z decimalko sta običajno količina in cena
+                # (V računih je včasih vmes še DDV stopnja, zato vzamemo zadnji dve)
+                kolicina_str = stevilke[-2]
+                cena_str = stevilke[-1]
                 
-            try:
-                cena = float(match.group(4).replace('.', '').replace(',', '.'))
-            except:
-                cena = 0.0
-            
-            # Preverimo, ali je to res postavka (količina in cena morata biti večji od 0)
-            if kolicina > 0 or cena > 0:
+                # Počistimo naziv (vzamemo vse od začetka preostanka do prve najdene številke)
+                prva_stevilka_idx = preostanek.find(kolicina_str)
+                naziv = preostanek[:prva_stevilka_idx].strip()
+                
+                # Odstranimo odvečne oznake iz naziva (oklepaje, KOS itd.)
+                naziv = re.sub(r'\(.*?\)', '', naziv) # briše oklepaje
+                naziv = re.sub(r'\bKOS\b|\bKOM\b', '', naziv) # briše KOS/KOM
+                naziv = naziv.strip(' -,')
+                
+                try:
+                    kolicina = float(kolicina_str.replace('.', '').replace(',', '.'))
+                except:
+                    kolicina = 0.0
+                    
+                try:
+                    cena = float(cena_str.replace('.', '').replace(',', '.'))
+                except:
+                    cena = 0.0
+                
                 postavke.append({
                     "sifra": sifra,
                     "naziv": naziv,
