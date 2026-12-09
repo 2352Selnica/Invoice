@@ -93,10 +93,68 @@ with tab1:
 
 with tab2:
     st.markdown("#### Uparjanje šifrantov")
-    mapping_df = pd.DataFrame(list(st.session_state.mapping.items()), columns=["Šifra dobavitelja", "Šifra naročnika"])
-    edited_mapping = st.data_editor(mapping_df, num_rows="dynamic", use_container_width=True)
+    
+    # Gumb za samodejno uparjanje
+    if st.button("🪄 Samodejno upari po nazivu"):
+        if st.session_state.racun and st.session_state.narocilnica:
+            # Pripravimo slovarje za hitro iskanje
+            nar_postavke = st.session_state.narocilnica.get('postavke', [])
+            rac_postavke = st.session_state.racun.get('postavke', [])
+            
+            nov_mapping = dict(st.session_state.mapping) # Obstoječi mapping
+            
+            for r in rac_postavke:
+                sifra_rac = str(r.get('sifra'))
+                naziv_rac = str(r.get('naziv', '')).lower()
+                
+                # Če šifra še ni v mapping-u, jo poskusimo najti po nazivu
+                if sifra_rac not in nov_mapping or nov_mapping[sifra_rac] == "":
+                    for n in nar_postavke:
+                        sifra_nar = str(n.get('sifra'))
+                        naziv_nar = str(n.get('naziv', '')).lower()
+                        
+                        # Preprosto ujemanje: če se naziv ujema ali je eden vsebovan v drugem
+                        # (To logiko lahko prilagodite glede na vaše potrebe)
+                        if naziv_rac in naziv_nar or naziv_nar in naziv_rac:
+                            nov_mapping[sifra_rac] = sifra_nar
+                            break # Našli smo ujemanje, gremo na naslednjo postavko računa
+                            
+            st.session_state.mapping = nov_mapping
+            st.success("Samodejno uparjanje zaključeno!")
+            st.rerun() # Osvežimo stran, da se prikaže nova tabela
+        else:
+            st.warning("Za samodejno uparjanje morata biti naloženi naročilnica in račun.")
+
+    # Pretvorba slovarja v DataFrame za prikaz v tabeli
+    # Preverimo, ali mapping sploh obstaja in ni prazen
+    if st.session_state.mapping:
+        mapping_df = pd.DataFrame(list(st.session_state.mapping.items()), columns=["Šifra dobavitelja", "Šifra naročnika"])
+    else:
+        mapping_df = pd.DataFrame(columns=["Šifra dobavitelja", "Šifra naročnika"])
+
+    # Uporabimo data_editor za prikaz in urejanje
+    edited_mapping = st.data_editor(
+        mapping_df, 
+        num_rows="dynamic", 
+        use_container_width=True,
+        key="mapping_editor" # Ključ je nujen, da Streamlit ve, katero tabelo urejamo
+    )
+    
+    # Shranimo spremembe nazaj v session_state
     if "Šifra dobavitelja" in edited_mapping.columns and "Šifra naročnika" in edited_mapping.columns:
-        st.session_state.mapping = dict(zip(edited_mapping["Šifra dobavitelja"].astype(str), edited_mapping["Šifra naročnika"].astype(str)))
+        # Počistimo prazne vrstice in pretvorimo v slovar
+        new_mapping = {}
+        for _, row in edited_mapping.iterrows():
+            sifra_dob = str(row["Šifra dobavitelja"]).strip()
+            sifra_nar = str(row["Šifra naročnika"]).strip()
+            
+            # Preverimo, da nista prazna ali 'nan'
+            if sifra_dob and sifra_dob.lower() != 'nan' and sifra_nar and sifra_nar.lower() != 'nan':
+                new_mapping[sifra_dob] = sifra_nar
+                
+        # Posodobimo session_state samo, če se je kaj spremenilo
+        if new_mapping != st.session_state.mapping:
+            st.session_state.mapping = new_mapping
 
 with tab3:
     st.markdown("#### Pravila pakiranja")
