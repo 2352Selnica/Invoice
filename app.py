@@ -20,11 +20,17 @@ if 'prevzemnica' not in st.session_state: st.session_state.prevzemnica = None
 if 'racun' not in st.session_state: st.session_state.racun = None
 if 'pdf_bytes' not in st.session_state: st.session_state.pdf_bytes = None
 if 'mapping' not in st.session_state: 
-    from sample_data import DEFAULT_MAPPING
-    st.session_state.mapping = DEFAULT_MAPPING
+    try:
+        from sample_data import DEFAULT_MAPPING
+        st.session_state.mapping = DEFAULT_MAPPING
+    except ImportError:
+        st.session_state.mapping = {}
 if 'packaging' not in st.session_state: 
-    from sample_data import DEFAULT_PACKAGING
-    st.session_state.packaging = DEFAULT_PACKAGING
+    try:
+        from sample_data import DEFAULT_PACKAGING
+        st.session_state.packaging = DEFAULT_PACKAGING
+    except ImportError:
+        st.session_state.packaging = {}
 
 st.markdown("### Finančni portal · 3-smerno ujemanje (Three-Way Match)")
 
@@ -33,11 +39,14 @@ tab1, tab2, tab3, tab4 = st.tabs(["📄 Nalaganje in urejanje", "🔗 Uparjanje 
 with tab1:
     st.info("Namesto ročnega kopiranja lahko kliknete spodnji gumb, da naložite testne podatke.")
     if st.button("⚡ Naloži testne podatke (za preizkus)"):
-        from sample_data import NAROCILNICA, PREVZEMNICA, RACUN
-        st.session_state.narocilnica = NAROCILNICA
-        st.session_state.prevzemnica = PREVZEMNICA
-        st.session_state.racun = RACUN
-        st.success("Testni podatki so naloženi! Pojdite na zavihek 'Rezultati'.")
+        try:
+            from sample_data import NAROCILNICA, PREVZEMNICA, RACUN
+            st.session_state.narocilnica = NAROCILNICA
+            st.session_state.prevzemnica = PREVZEMNICA
+            st.session_state.racun = RACUN
+            st.success("Testni podatki so naloženi! Pojdite na zavihek 'Rezultati'.")
+        except ImportError:
+            st.error("Datoteka sample_data.py ni najdena.")
     
     st.markdown("---")
     
@@ -143,7 +152,11 @@ with tab2:
 
 with tab3:
     st.markdown("#### Pravila pakiranja")
-    packaging_df = pd.DataFrame(list(st.session_state.packaging.items()), columns=["Šifra dobavitelja", "Faktor"])
+    if st.session_state.packaging:
+        packaging_df = pd.DataFrame(list(st.session_state.packaging.items()), columns=["Šifra dobavitelja", "Faktor"])
+    else:
+        packaging_df = pd.DataFrame(columns=["Šifra dobavitelja", "Faktor"])
+        
     edited_packaging = st.data_editor(packaging_df, num_rows="dynamic", use_container_width=True)
     if "Šifra dobavitelja" in edited_packaging.columns and "Faktor" in edited_packaging.columns:
         try:
@@ -205,7 +218,6 @@ with tab4:
                     disabled=disabled_cols,
                     key="editor_primerjava" 
                 )
-                st.caption("Rdeče obarvane celice kažejo na neujemanje med dokumenti (barvanje je onemogočeno v načinu urejanja).")
             else:
                 st.warning("Ni podatkov za primerjavo.")
 
@@ -220,7 +232,7 @@ with tab4:
                 cena_rac = rp.get("cena", 0) or 0
                 kolicina_rac = rp.get('kolicina', '-')
                 if rp.get('kolicina_osnovna') and rp.get('kolicina_osnovna') != rp.get('kolicina'):
-                     kolicina_rac = f"{rp.get('kolicina')} (={rp.get('kolicina_osnovna')} KOS)"
+                     kolicina_rac = f"{rp.get('kolicina')} (={rp.get('kolicina_osnovna'):.2f} KOS)"
                 
                 rows.append({
                     "POZ": rp.get("poz", "-"), 
