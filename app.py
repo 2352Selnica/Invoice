@@ -31,7 +31,6 @@ st.markdown("### Finančni portal · 3-smerno ujemanje (Three-Way Match)")
 tab1, tab2, tab3, tab4 = st.tabs(["📄 Nalaganje in urejanje", "🔗 Uparjanje šifer (Mapping)", "📦 Pravila pakiranja", "📊 Rezultati"])
 
 with tab1:
-    # --- GUMB ZA HITRI TEST ---
     st.info("Namesto ročnega kopiranja lahko kliknete spodnji gumb, da naložite testne podatke.")
     if st.button("⚡ Naloži testne podatke (za preizkus)"):
         from sample_data import NAROCILNICA, PREVZEMNICA, RACUN
@@ -43,20 +42,37 @@ with tab1:
     st.markdown("---")
     
     col1, col2, col3 = st.columns(3)
+    
+    # --- 1. NAROČILNICA ---
     with col1:
         st.markdown("**1. Naročilnica**")
         paste_nar = st.text_area("Prilepite podatke", height=150, key="text_nar")
         if st.button("Uvozi naročilnico"):
             st.session_state.narocilnica = parse_pasted_text(paste_nar, "narocilnica")
             st.success("Naročilnica uvožena!")
+        
+        # NOVO: Prikaz tabele s cenami za Naročilnico
+        if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
+            df_nar = pd.DataFrame(st.session_state.narocilnica['postavke'])
+            # Preverimo, katera polja obstajajo, da preprečimo napake
+            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_nar.columns]
+            st.dataframe(df_nar[cols_to_show], use_container_width=True, hide_index=True, height=200)
             
+    # --- 2. PREVZEMNICA ---
     with col2:
         st.markdown("**2. Prevzemnica**")
         paste_prev = st.text_area("Prilepite podatke", height=150, key="text_prev")
         if st.button("Uvozi prevzemnico"):
             st.session_state.prevzemnica = parse_pasted_text(paste_prev, "prevzemnica")
             st.success("Prevzemnica uvožena!")
-            
+        
+        # NOVO: Prikaz tabele s količinami za Prevzemnico
+        if st.session_state.prevzemnica and st.session_state.prevzemnica.get('postavke'):
+            df_prev = pd.DataFrame(st.session_state.prevzemnica['postavke'])
+            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina'] if c in df_prev.columns]
+            st.dataframe(df_prev[cols_to_show], use_container_width=True, hide_index=True, height=200)
+
+    # --- 3. RAČUN ---
     with col3:
         st.markdown("**3. Račun**")
         uploaded_pdf = st.file_uploader("Naloži PDF računa", type=["pdf"], key="file_rac")
@@ -69,6 +85,14 @@ with tab1:
         if st.button("Uvozi račun iz besedila"):
             st.session_state.racun = parse_pasted_text(paste_rac, "racun")
             st.success("Račun uvožen!")
+
+        # NOVO: Prikaz tabele za Račun
+        if st.session_state.racun and st.session_state.racun.get('postavke'):
+            df_rac = pd.DataFrame(st.session_state.racun['postavke'])
+            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_rac.columns]
+            st.dataframe(df_rac[cols_to_show], use_container_width=True, hide_index=True, height=200)
+
+# ... (ostali zavihki tab2 in tab3 ostanejo enaki) ...
 
 with tab2:
     st.markdown("#### Uparjanje šifrantov")
@@ -93,9 +117,10 @@ with tab4:
         prev = st.session_state.prevzemnica
         rac = st.session_state.racun
 
-        left_col, right_col = st.columns([2, 1])
+        left_col, right_col = st.columns([2, 1]) # Zdaj bo PDF na desni strani večji, ker je stolpec širši
         
         with left_col:
+            # ... (vaša koda za kartice in primerjavo ostane enaka) ...
             k1, k2, k3 = st.columns(3)
             with k1: st.markdown(f"<div class='card'><h4>Naročilnica</h4><b>{nar.get('st_dokumenta', '-')}</b><hr><div class='val'>{nar.get('znesek_brez_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
             with k2: st.markdown(f"<div class='card'><h4>Prevzemnica</h4><b>{prev.get('st_dokumenta', '-')}</b><hr><div class='val'>{prev.get('znesek_brez_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
@@ -104,30 +129,20 @@ with tab4:
             st.markdown("---")
             st.markdown("#### Vizualna primerjava po vaši logiki (Cena: NAR, Količina: PRE)")
             
-            # Pripravimo slovarje, kjer je ključ KATALOŠKA ŠTEVILKA
             nar_map = {str(p.get('sifra')): p for p in nar.get('postavke', [])}
             prev_map = {str(p.get('sifra')): p for p in prev.get('postavke', [])}
             rac_map = {str(p.get('sifra')): p for p in rac.get('postavke', [])}
             
-            # Združimo vse kataloške številke
             vse_sifre = sorted(set(list(nar_map.keys()) + list(prev_map.keys()) + list(rac_map.keys())))
-            
             primerjava_rows = []
             
             for sifra in vse_sifre:
                 n = nar_map.get(sifra, {})
                 p = prev_map.get(sifra, {})
                 r = rac_map.get(sifra, {})
-                
-                # Pravila, ki ste jih določili:
                 naziv = r.get('naziv') or n.get('naziv') or p.get('naziv') or '-'
-                
-                # Cena iz Naročilnice
                 cena_nar = n.get('cena', '-')
-                # Količina iz Prevzemnice
                 kolicina_prev = p.get('kolicina', '-')
-                
-                # Podatki iz Računa (za primerjavo)
                 cena_rac = r.get('cena', '-')
                 kolicina_rac = r.get('kolicina', '-')
                 
@@ -143,10 +158,8 @@ with tab4:
             if primerjava_rows:
                 df_primerjava = pd.DataFrame(primerjava_rows)
                 
-                # Barvanje neujemanj
                 def highlight_mismatch(row):
                     styles = [''] * len(row)
-                    # Indeksi: 2=Kol PRE, 3=Cena NAR, 4=Kol RAČ, 5=Cena RAČ
                     if str(row['Količina (PRE)']) != str(row['Količina (RAČ)']) and row['Količina (PRE)'] != '-':
                         styles[2] = 'background-color: #ffcccc'
                         styles[4] = 'background-color: #ffcccc'
@@ -164,11 +177,9 @@ with tab4:
             else:
                 st.warning("Ni podatkov za primerjavo.")
 
-            # Tukaj se nadaljuje vaša originalna koda za three_way_match...
+            # ... (koda za three_way_match in izpis tabele ostane enaka) ...
             result = three_way_match(nar, prev, rac, st.session_state.mapping, st.session_state.packaging)
-            
             rows = []
-            # ... (ostanek vaše kode) ...
             for r in result["postavke"]:
                 n = r["narocilo"] or {}
                 p = r["prevzem"] or {}
@@ -207,8 +218,15 @@ with tab4:
         with right_col:
             st.markdown("#### Predogled PDF računa")
             if st.session_state.pdf_bytes:
-                # Uporabimo vgrajeni st.pdf za boljši prikaz
-                st.pdf(st.session_state.pdf_bytes)
+                # SPREMEMBA: Povečan prikaz PDF-ja in dodan gumb za prenos
+                st.pdf(st.session_state.pdf_bytes, height=800)
+                st.download_button(
+                    label="📥 Prenesi PDF za celozaslonski prikaz",
+                    data=st.session_state.pdf_bytes,
+                    file_name="racun.pdf",
+                    mime="application/pdf",
+                    use_container_width=True
+                )
             else:
                 st.info("PDF ni bil naložen.")
     else:
