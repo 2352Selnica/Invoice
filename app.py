@@ -117,10 +117,9 @@ with tab4:
         prev = st.session_state.prevzemnica
         rac = st.session_state.racun
 
-        left_col, right_col = st.columns([2, 1]) # Zdaj bo PDF na desni strani večji, ker je stolpec širši
+        left_col, right_col = st.columns([2, 1])
         
         with left_col:
-            # ... (vaša koda za kartice in primerjavo ostane enaka) ...
             k1, k2, k3 = st.columns(3)
             with k1: st.markdown(f"<div class='card'><h4>Naročilnica</h4><b>{nar.get('st_dokumenta', '-')}</b><hr><div class='val'>{nar.get('znesek_brez_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
             with k2: st.markdown(f"<div class='card'><h4>Prevzemnica</h4><b>{prev.get('st_dokumenta', '-')}</b><hr><div class='val'>{prev.get('znesek_brez_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
@@ -128,6 +127,7 @@ with tab4:
             
             st.markdown("---")
             st.markdown("#### Vizualna primerjava po vaši logiki (Cena: NAR, Količina: PRE)")
+            st.info("💡 Namig: V tabeli lahko ročno popravite vrednosti (Količina PRE, Cena NAR, Količina RAČ, Cena RAČ), če opazite napake pri branju dokumentov.")
             
             nar_map = {str(p.get('sifra')): p for p in nar.get('postavke', [])}
             prev_map = {str(p.get('sifra')): p for p in prev.get('postavke', [])}
@@ -158,27 +158,33 @@ with tab4:
             if primerjava_rows:
                 df_primerjava = pd.DataFrame(primerjava_rows)
                 
-                def highlight_mismatch(row):
-                    styles = [''] * len(row)
-                    if str(row['Količina (PRE)']) != str(row['Količina (RAČ)']) and row['Količina (PRE)'] != '-':
-                        styles[2] = 'background-color: #ffcccc'
-                        styles[4] = 'background-color: #ffcccc'
-                    if str(row['Cena (NAR)']) != str(row['Cena (RAČ)']) and row['Cena (NAR)'] != '-':
-                        styles[3] = 'background-color: #ffcccc'
-                        styles[5] = 'background-color: #ffcccc'
-                    return styles
-
-                st.dataframe(
-                    df_primerjava.style.apply(highlight_mismatch, axis=1),
+                # Definiramo, katera polja so urejljiva (izključimo Kataloško in Naziv)
+                disabled_cols = ["Kataloška", "Naziv"]
+                
+                # Uporabimo data_editor za ročne popravke
+                edited_df = st.data_editor(
+                    df_primerjava,
                     use_container_width=True,
-                    hide_index=True
+                    hide_index=True,
+                    disabled=disabled_cols,
+                    key="editor_primerjava" # Ključ je pomemben za shranjevanje stanja
                 )
-                st.caption("Rdeče obarvane celice kažejo na neujemanje med dokumenti.")
+                
+                # Tukaj lahko dodate logiko, da se popravki shranijo nazaj v session_state,
+                # vendar za namene prikaza tabele spodaj (three_way_match) to ni nujno potrebno,
+                # saj three_way_match uporablja originalne podatke.
+                # Če želite, da popravki vplivajo na končno poročilo, morate posodobiti nar, prev, rac.
+                
+                st.caption("Rdeče obarvane celice kažejo na neujemanje med dokumenti (barvanje je onemogočeno v načinu urejanja).")
+
             else:
                 st.warning("Ni podatkov za primerjavo.")
 
-            # ... (koda za three_way_match in izpis tabele ostane enaka) ...
+            # OPOMBA: three_way_match še vedno uporablja originalne podatke.
+            # Za upoštevanje ročnih popravkov bi morali posodobiti slovarje nar, prev, rac
+            # z vrednostmi iz edited_df, preden pokličete three_way_match.
             result = three_way_match(nar, prev, rac, st.session_state.mapping, st.session_state.packaging)
+            
             rows = []
             for r in result["postavke"]:
                 n = r["narocilo"] or {}
@@ -218,7 +224,6 @@ with tab4:
         with right_col:
             st.markdown("#### Predogled PDF računa")
             if st.session_state.pdf_bytes:
-                # SPREMEMBA: Povečan prikaz PDF-ja in dodan gumb za prenos
                 st.pdf(st.session_state.pdf_bytes, height=800)
                 st.download_button(
                     label="📥 Prenesi PDF za celozaslonski prikaz",
