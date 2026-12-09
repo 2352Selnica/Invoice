@@ -51,10 +51,9 @@ with tab1:
             st.session_state.narocilnica = parse_pasted_text(paste_nar, "narocilnica")
             st.success("Naročilnica uvožena!")
         
-        # NOVO: Prikaz tabele s cenami za Naročilnico
+        # Prikaz tabele s cenami za Naročilnico
         if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
             df_nar = pd.DataFrame(st.session_state.narocilnica['postavke'])
-            # Preverimo, katera polja obstajajo, da preprečimo napake
             cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_nar.columns]
             st.dataframe(df_nar[cols_to_show], use_container_width=True, hide_index=True, height=200)
             
@@ -66,7 +65,7 @@ with tab1:
             st.session_state.prevzemnica = parse_pasted_text(paste_prev, "prevzemnica")
             st.success("Prevzemnica uvožena!")
         
-        # NOVO: Prikaz tabele s količinami za Prevzemnico
+        # Prikaz tabele s količinami za Prevzemnico
         if st.session_state.prevzemnica and st.session_state.prevzemnica.get('postavke'):
             df_prev = pd.DataFrame(st.session_state.prevzemnica['postavke'])
             cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina'] if c in df_prev.columns]
@@ -86,13 +85,11 @@ with tab1:
             st.session_state.racun = parse_pasted_text(paste_rac, "racun")
             st.success("Račun uvožen!")
 
-        # NOVO: Prikaz tabele za Račun
+        # Prikaz tabele za Račun
         if st.session_state.racun and st.session_state.racun.get('postavke'):
             df_rac = pd.DataFrame(st.session_state.racun['postavke'])
             cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_rac.columns]
             st.dataframe(df_rac[cols_to_show], use_container_width=True, hide_index=True, height=200)
-
-# ... (ostali zavihki tab2 in tab3 ostanejo enaki) ...
 
 with tab2:
     st.markdown("#### Uparjanje šifrantov")
@@ -127,7 +124,7 @@ with tab4:
             
             st.markdown("---")
             st.markdown("#### Vizualna primerjava po vaši logiki (Cena: NAR, Količina: PRE)")
-            st.info("💡 Namig: V tabeli lahko ročno popravite vrednosti (Količina PRE, Cena NAR, Količina RAČ, Cena RAČ), če opazite napake pri branju dokumentov.")
+            st.info("💡 Namig: V tabeli lahko ročno popravite vrednosti, če opazite napake pri branju dokumentov.")
             
             nar_map = {str(p.get('sifra')): p for p in nar.get('postavke', [])}
             prev_map = {str(p.get('sifra')): p for p in prev.get('postavke', [])}
@@ -167,22 +164,14 @@ with tab4:
                     use_container_width=True,
                     hide_index=True,
                     disabled=disabled_cols,
-                    key="editor_primerjava" # Ključ je pomemben za shranjevanje stanja
+                    key="editor_primerjava" 
                 )
-                
-                # Tukaj lahko dodate logiko, da se popravki shranijo nazaj v session_state,
-                # vendar za namene prikaza tabele spodaj (three_way_match) to ni nujno potrebno,
-                # saj three_way_match uporablja originalne podatke.
-                # Če želite, da popravki vplivajo na končno poročilo, morate posodobiti nar, prev, rac.
                 
                 st.caption("Rdeče obarvane celice kažejo na neujemanje med dokumenti (barvanje je onemogočeno v načinu urejanja).")
 
             else:
                 st.warning("Ni podatkov za primerjavo.")
 
-            # OPOMBA: three_way_match še vedno uporablja originalne podatke.
-            # Za upoštevanje ročnih popravkov bi morali posodobiti slovarje nar, prev, rac
-            # z vrednostmi iz edited_df, preden pokličete three_way_match.
             result = three_way_match(nar, prev, rac, st.session_state.mapping, st.session_state.packaging)
             
             rows = []
