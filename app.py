@@ -44,24 +44,19 @@ with tab1:
     col1, col2, col3 = st.columns(3)
     
     # --- 1. NAROČILNICA ---
-    with col1:
+     with col1:
         st.markdown("**1. Naročilnica**")
         paste_nar = st.text_area("Prilepite podatke", height=150, key="text_nar")
         if st.button("Uvozi naročilnico"):
+            # SHRANIMO V SESSION STATE
             st.session_state.narocilnica = parse_pasted_text(paste_nar, "narocilnica")
             st.success("Naročilnica uvožena!")
-        
-        # Prikaz tabele s cenami za Naročilnico
-        if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
-            df_nar = pd.DataFrame(st.session_state.narocilnica['postavke'])
-            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_nar.columns]
-            st.dataframe(df_nar[cols_to_show], use_container_width=True, hide_index=True, height=200)
             
-    # --- 2. PREVZEMNICA ---
     with col2:
         st.markdown("**2. Prevzemnica**")
         paste_prev = st.text_area("Prilepite podatke", height=150, key="text_prev")
         if st.button("Uvozi prevzemnico"):
+            # SHRANIMO V SESSION STATE
             st.session_state.prevzemnica = parse_pasted_text(paste_prev, "prevzemnica")
             st.success("Prevzemnica uvožena!")
         
