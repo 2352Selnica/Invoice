@@ -44,23 +44,26 @@ with tab1:
     col1, col2, col3 = st.columns(3)
     
     # --- 1. NAROČILNICA ---
-     with col1:
+    with col1:
         st.markdown("**1. Naročilnica**")
         paste_nar = st.text_area("Prilepite podatke", height=150, key="text_nar")
         if st.button("Uvozi naročilnico"):
-            # SHRANIMO V SESSION STATE
             st.session_state.narocilnica = parse_pasted_text(paste_nar, "narocilnica")
             st.success("Naročilnica uvožena!")
+        
+        if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
+            df_nar = pd.DataFrame(st.session_state.narocilnica['postavke'])
+            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_nar.columns]
+            st.dataframe(df_nar[cols_to_show], use_container_width=True, hide_index=True, height=200)
             
+    # --- 2. PREVZEMNICA ---
     with col2:
         st.markdown("**2. Prevzemnica**")
         paste_prev = st.text_area("Prilepite podatke", height=150, key="text_prev")
         if st.button("Uvozi prevzemnico"):
-            # SHRANIMO V SESSION STATE
             st.session_state.prevzemnica = parse_pasted_text(paste_prev, "prevzemnica")
             st.success("Prevzemnica uvožena!")
         
-        # Prikaz tabele s količinami za Prevzemnico
         if st.session_state.prevzemnica and st.session_state.prevzemnica.get('postavke'):
             df_prev = pd.DataFrame(st.session_state.prevzemnica['postavke'])
             cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina'] if c in df_prev.columns]
@@ -80,7 +83,6 @@ with tab1:
             st.session_state.racun = parse_pasted_text(paste_rac, "racun")
             st.success("Račun uvožen!")
 
-        # Prikaz tabele za Račun
         if st.session_state.racun and st.session_state.racun.get('postavke'):
             df_rac = pd.DataFrame(st.session_state.racun['postavke'])
             cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_rac.columns]
@@ -89,65 +91,53 @@ with tab1:
 with tab2:
     st.markdown("#### Uparjanje šifrantov")
     
-    # Gumb za samodejno uparjanje
     if st.button("🪄 Samodejno upari po nazivu"):
         if st.session_state.racun and st.session_state.narocilnica:
-            # Pripravimo slovarje za hitro iskanje
             nar_postavke = st.session_state.narocilnica.get('postavke', [])
             rac_postavke = st.session_state.racun.get('postavke', [])
             
-            nov_mapping = dict(st.session_state.mapping) # Obstoječi mapping
+            nov_mapping = dict(st.session_state.mapping)
             
             for r in rac_postavke:
                 sifra_rac = str(r.get('sifra'))
                 naziv_rac = str(r.get('naziv', '')).lower()
                 
-                # Če šifra še ni v mapping-u, jo poskusimo najti po nazivu
                 if sifra_rac not in nov_mapping or nov_mapping[sifra_rac] == "":
                     for n in nar_postavke:
                         sifra_nar = str(n.get('sifra'))
                         naziv_nar = str(n.get('naziv', '')).lower()
                         
-                        # Preprosto ujemanje: če se naziv ujema ali je eden vsebovan v drugem
-                        # (To logiko lahko prilagodite glede na vaše potrebe)
                         if naziv_rac in naziv_nar or naziv_nar in naziv_rac:
                             nov_mapping[sifra_rac] = sifra_nar
-                            break # Našli smo ujemanje, gremo na naslednjo postavko računa
+                            break
                             
             st.session_state.mapping = nov_mapping
             st.success("Samodejno uparjanje zaključeno!")
-            st.rerun() # Osvežimo stran, da se prikaže nova tabela
+            st.rerun()
         else:
             st.warning("Za samodejno uparjanje morata biti naloženi naročilnica in račun.")
 
-    # Pretvorba slovarja v DataFrame za prikaz v tabeli
-    # Preverimo, ali mapping sploh obstaja in ni prazen
     if st.session_state.mapping:
         mapping_df = pd.DataFrame(list(st.session_state.mapping.items()), columns=["Šifra dobavitelja", "Šifra naročnika"])
     else:
         mapping_df = pd.DataFrame(columns=["Šifra dobavitelja", "Šifra naročnika"])
 
-    # Uporabimo data_editor za prikaz in urejanje
     edited_mapping = st.data_editor(
         mapping_df, 
         num_rows="dynamic", 
         use_container_width=True,
-        key="mapping_editor" # Ključ je nujen, da Streamlit ve, katero tabelo urejamo
+        key="mapping_editor"
     )
     
-    # Shranimo spremembe nazaj v session_state
     if "Šifra dobavitelja" in edited_mapping.columns and "Šifra naročnika" in edited_mapping.columns:
-        # Počistimo prazne vrstice in pretvorimo v slovar
         new_mapping = {}
         for _, row in edited_mapping.iterrows():
             sifra_dob = str(row["Šifra dobavitelja"]).strip()
             sifra_nar = str(row["Šifra naročnika"]).strip()
             
-            # Preverimo, da nista prazna ali 'nan'
             if sifra_dob and sifra_dob.lower() != 'nan' and sifra_nar and sifra_nar.lower() != 'nan':
                 new_mapping[sifra_dob] = sifra_nar
                 
-        # Posodobimo session_state samo, če se je kaj spremenilo
         if new_mapping != st.session_state.mapping:
             st.session_state.mapping = new_mapping
 
@@ -207,11 +197,7 @@ with tab4:
                 
             if primerjava_rows:
                 df_primerjava = pd.DataFrame(primerjava_rows)
-                
-                # Definiramo, katera polja so urejljiva (izključimo Kataloško in Naziv)
                 disabled_cols = ["Kataloška", "Naziv"]
-                
-                # Uporabimo data_editor za ročne popravke
                 edited_df = st.data_editor(
                     df_primerjava,
                     use_container_width=True,
@@ -219,9 +205,7 @@ with tab4:
                     disabled=disabled_cols,
                     key="editor_primerjava" 
                 )
-                
                 st.caption("Rdeče obarvane celice kažejo na neujemanje med dokumenti (barvanje je onemogočeno v načinu urejanja).")
-
             else:
                 st.warning("Ni podatkov za primerjavo.")
 
