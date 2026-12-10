@@ -60,13 +60,13 @@ with tab1:
     with col1:
         st.markdown("**1. Naročilnica**")
         paste_nar = st.text_area("Prilepite podatke", height=150, key="text_nar")
-        if st.button("Uvozi naročilnico"):
+    if st.button("Uvozi naročilnico"):
             st.session_state.narocilnica = parse_pasted_text(paste_nar, "narocilnica")
             st.success("Naročilnica uvožena!")
         
-        if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
+            if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
             df_nar = pd.DataFrame(st.session_state.narocilnica['postavke'])
-            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_nar.columns]
+            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'em', 'cena'] if c in df_nar.columns]
             st.dataframe(df_nar[cols_to_show], use_container_width=True, hide_index=True, height=200)
             
     # --- 2. PREVZEMNICA ---
@@ -79,7 +79,7 @@ with tab1:
         
         if st.session_state.prevzemnica and st.session_state.prevzemnica.get('postavke'):
             df_prev = pd.DataFrame(st.session_state.prevzemnica['postavke'])
-            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina'] if c in df_prev.columns]
+            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'em'] if c in df_prev.columns]
             st.dataframe(df_prev[cols_to_show], use_container_width=True, hide_index=True, height=200)
 
     # --- 3. RAČUN ---
@@ -98,7 +98,7 @@ with tab1:
 
         if st.session_state.racun and st.session_state.racun.get('postavke'):
             df_rac = pd.DataFrame(st.session_state.racun['postavke'])
-            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'cena'] if c in df_rac.columns]
+            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'em', 'cena'] if c in df_rac.columns]
             st.dataframe(df_rac[cols_to_show], use_container_width=True, hide_index=True, height=200)
 
 with tab2:
