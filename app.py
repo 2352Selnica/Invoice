@@ -203,17 +203,20 @@ with tab4:
                 p = prev_map.get(sifra, {})
                 r = rac_map.get(sifra, {})
                 naziv = r.get('naziv') or n.get('naziv') or p.get('naziv') or '-'
+                
+                # Priprava prikaza količin z enotami
+                kolicina_prev_str = f"{p.get('kolicina', '-')} {p.get('em', '')}" if p else '-'
+                kolicina_rac_str = f"{r.get('kolicina', '-')} {r.get('em', '')}" if r else '-'
+                
                 cena_nar = n.get('cena', '-')
-                kolicina_prev = p.get('kolicina', '-')
                 cena_rac = r.get('cena', '-')
-                kolicina_rac = r.get('kolicina', '-')
                 
                 primerjava_rows.append({
                     "Kataloška": sifra,
                     "Naziv": naziv,
-                    "Količina (PRE)": kolicina_prev,
+                    "Količina (PRE)": kolicina_prev_str,
                     "Cena (NAR)": cena_nar,
-                    "Količina (RAČ)": kolicina_rac,
+                    "Količina (RAČ)": kolicina_rac_str,
                     "Cena (RAČ)": cena_rac
                 })
                 
