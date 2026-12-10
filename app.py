@@ -20,6 +20,10 @@ if 'prevzemnica' not in st.session_state: st.session_state.prevzemnica = None
 if 'racun' not in st.session_state: st.session_state.racun = None
 if 'pdf_bytes' not in st.session_state: st.session_state.pdf_bytes = None
 if 'mapping' not in st.session_state: 
+    # Preverimo, ali mapping že obstaja v pomnilniku, sicer naložimo privzetega
+    st.session_state.mapping = {}
+if 'packaging' not in st.session_state: 
+    st.session_state.packaging = {}
     try:
         from sample_data import DEFAULT_MAPPING
         st.session_state.mapping = DEFAULT_MAPPING
