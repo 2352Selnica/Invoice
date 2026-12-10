@@ -183,10 +183,9 @@ with tab4:
                 nar_cene = {str(p.get('sifra')): p.get('cena', 0) for p in nar.get('postavke', [])}
                 prev_skupaj = sum(p.get('kolicina', 0) * nar_cene.get(str(p.get('sifra')), 0) for p in prev.get('postavke', []))
             
-            k1, k2, k3 = st.columns(3)
             with k1: st.markdown(f"<div class='card'><h4>Naročilnica</h4><b>{nar.get('st_dokumenta', '-')}</b><hr><div class='val'>{nar_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
             with k2: st.markdown(f"<div class='card'><h4>Prevzemnica</h4><b>{prev.get('st_dokumenta', '-')}</b><hr><div class='val'>{prev_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
-            with k3: st.markdown(f"<div class='card'><h4>Račun</h4><b>{rac.get('st_dokumenta', '-')}</b><hr><div class='val'>{rac.get('znesek_z_ddv', 0):,.2f} EUR</div></div>", unsafe_allow_html=True)
+            with k3: st.markdown(f"<div class='card'><h4>Račun</h4><b>{rac.get('st_dokumenta', '-')}</b><hr><div class='val'>{rac_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
             
             st.markdown("---")
             st.markdown("#### Vizualna primerjava po vaši logiki (Cena: NAR, Količina: PRE)")
