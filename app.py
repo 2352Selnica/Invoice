@@ -2,7 +2,6 @@ import streamlit as st
 import pandas as pd
 from matcher import three_way_match
 from parsers import parse_pasted_text, parse_uploaded_file
-import base64
 
 st.set_page_config(page_title="Three-Way Match", layout="wide", page_icon="🧾")
 
@@ -173,16 +172,21 @@ with tab4:
         left_col, right_col = st.columns([2, 1])
         
         with left_col:
-            # Izračunamo skupne zneske iz postavk, če jih dokument nima
+            # --- IZRAČUN ZNESKOV ZA KARTICE ---
             nar_skupaj = nar.get('znesek_brez_ddv', 0)
             if nar_skupaj == 0 and nar.get('postavke'):
-                nar_skupaj = sum(p.get('kolicina', 0) * p.get('cena', 0) for p in nar.get('postavke', []))
+                nar_skupaj = sum(float(p.get('kolicina', 0)) * float(p.get('cena', 0)) for p in nar.get('postavke', []))
                 
             prev_skupaj = prev.get('znesek_brez_ddv', 0)
             if prev_skupaj == 0 and prev.get('postavke') and nar.get('postavke'):
-                nar_cene = {str(p.get('sifra')): p.get('cena', 0) for p in nar.get('postavke', [])}
-                prev_skupaj = sum(p.get('kolicina', 0) * nar_cene.get(str(p.get('sifra')), 0) for p in prev.get('postavke', []))
+                nar_cene = {str(p.get('sifra')): float(p.get('cena', 0)) for p in nar.get('postavke', [])}
+                prev_skupaj = sum(float(p.get('kolicina', 0)) * nar_cene.get(str(p.get('sifra')), 0) for p in prev.get('postavke', []))
             
+            rac_skupaj = rac.get('znesek_z_ddv', 0)
+            if rac_skupaj == 0 and rac.get('postavke'):
+                rac_skupaj = sum(float(p.get('kolicina', 0)) * float(p.get('cena', 0)) for p in rac.get('postavke', []))
+            
+            k1, k2, k3 = st.columns(3)
             with k1: st.markdown(f"<div class='card'><h4>Naročilnica</h4><b>{nar.get('st_dokumenta', '-')}</b><hr><div class='val'>{nar_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
             with k2: st.markdown(f"<div class='card'><h4>Prevzemnica</h4><b>{prev.get('st_dokumenta', '-')}</b><hr><div class='val'>{prev_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
             with k3: st.markdown(f"<div class='card'><h4>Račun</h4><b>{rac.get('st_dokumenta', '-')}</b><hr><div class='val'>{rac_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
@@ -204,7 +208,6 @@ with tab4:
                 r = rac_map.get(sifra, {})
                 naziv = r.get('naziv') or n.get('naziv') or p.get('naziv') or '-'
                 
-                # Priprava prikaza količin z enotami
                 kolicina_prev_str = f"{p.get('kolicina', '-')} {p.get('em', '')}" if p else '-'
                 kolicina_rac_str = f"{r.get('kolicina', '-')} {r.get('em', '')}" if r else '-'
                 
