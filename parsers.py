@@ -17,91 +17,79 @@ def parse_pasted_text(text, doc_type):
         if not line:
             continue
             
-        # Iskanje številke dokumenta
         if "460-" in line:
             match_doc = re.search(r'(\d{3}-\d+\(.*?\)/\d{4}-\d{2}-\d{2})', line)
             if match_doc:
                 st_dokumenta = match_doc.group(1)
         
-        # --- PAMETNEJŠE ISKANJE POSTAVK ---
-        # 1. Poiščemo 6-mestno šifro (npr. 113755 ali 147039)
-        match_sifra = re.search(r'\b(\d{6})\b', line)
-        
-        if match_sifra:
-            sifra = match_sifra.group(1)
-            
-            # Vzamemo preostanek vrstice za šifro
-            preostanek = line[match_sifra.end():].strip()
-            
-            # Iz preostanka poberemo samo decimalke (količina in cena sta običajno na koncu)
-            # Poiščemo vsa števila, ki imajo decimalko (npr. 12,00 ali 42,17 ali 12.00)
-            stevilke = re.findall(r'([\d]+[.,][\d]+)', preostanek)
-            
-            if len(stevilke) >= 2:
-                # Zadnji dve števili z decimalko sta običajno količina in cena
-                # (V računih je včasih vmes še DDV stopnja, zato vzamemo zadnji dve)
-                kolicina_str = stevilke[-2]
-                cena_str = stevilke[-1]
+        # --- POSEBNO ZA PREVZEMNICO ---
+        if doc_type == "prevzemnica":
+            # Poiščemo 6-mestno šifro
+            match_sifra = re.search(r'\b(\d{6})\b', line)
+            if match_sifra:
+                sifra = match_sifra.group(1)
+                preostanek = line[match_sifra.end():].strip()
                 
-                # Počistimo naziv (vzamemo vse od začetka preostanka do prve najdene številke)
-                prva_stevilka_idx = preostanek.find(kolicina_str)
-                naziv = preostanek[:prva_stevilka_idx].strip()
+                # Poiščemo VSE decimalke v preostanku
+                stevilke = re.findall(r'([\d]+[.,][\d]+)', preostanek)
                 
-                # Odstranimo odvečne oznake iz naziva (oklepaje, KOS itd.)
-                naziv = re.sub(r'\(.*?\)', '', naziv) # briše oklepaje
-                naziv = re.sub(r'\bKOS\b|\bKOM\b', '', naziv) # briše KOS/KOM
-                naziv = naziv.strip(' -,')
-                
-                try:
-                    kolicina = float(kolicina_str.replace('.', '').replace(',', '.'))
-                except:
+                if stevilke:
+                    # Pri prevzemnici je količina običajno PRVA decimalka za šifro (npr. 5,00)
+                    # ali pa predzadnja, če so še druge številke. Vzamemo prvo, ki je > 0.
                     kolicina = 0.0
+                    for st_str in stevilke:
+                        try:
+                            val = float(st_str.replace('.', '').replace(',', '.'))
+                            if val > 0:
+                                kolicina = val
+                                break # Vzamemo prvo najdeno vrednost in nehamo
+                        except: pass
                     
-                try:
-                    cena = float(cena_str.replace('.', '').replace(',', '.'))
-                except:
-                    cena = 0.0
-                
-                postavke.append({
-                    "sifra": sifra,
-                    "naziv": naziv,
-                    "kolicina": kolicina,
-                    "cena": cena,
-                    "em": "KOS"
-                })
+                    naziv = preostanek[:preostanek.find(stevilke[0])].strip()
+                    naziv = re.sub(r'\(.*?\)', '', naziv).strip()
+                    
+                    postavke.append({"sifra": sifra, "naziv": naziv, "kolicina": kolicina, "cena": 0.0, "em": "KOS"})
 
-    # Iskanje skupnih zneskov
-    for line in lines:
-        if "Skupaj brez DDV" in line or "Osnova za DDV" in line:
-            match_sum = re.search(r'([\d.,]+)', line)
-            if match_sum:
-                try:
-                    val = float(match_sum.group(1).replace('.', '').replace(',', '.'))
-                    if val > znesek_brez_ddv: znesek_brez_ddv = val
-                except: pass
-        if "Skupaj za plačilo" in line or "Skupaj z DDV" in line:
-            match_sum = re.search(r'([\d.,]+)', line)
-            if match_sum:
-                try:
-                    znesek_z_ddv = float(match_sum.group(1).replace('.', '').replace(',', '.'))
-                except: pass
+        # --- POSEBNO ZA NAROČILNICO ---
+        elif doc_type == "narocilnica":
+            match = re.search(r'^(?:\d+\s+)?(\d{6})\s+(.+?)\s+(?:\(.*?\)\s+)?(?:\(.*?\)\s+)?(?:KOS|KOM)?\s*([\d.,]+)\s+([\d.,]+)', line)
+            if match:
+                sifra = match.group(1)
+                naziv = re.sub(r'\(.*?\)', '', match.group(2)).strip()
+                try: kolicina = float(match.group(3).replace('.', '').replace(',', '.'))
+                except: kolicina = 0.0
+                try: cena = float(match.group(4).replace('.', '').replace(',', '.'))
+                except: cena = 0.0
+                postavke.append({"sifra": sifra, "naziv": naziv, "kolicina": kolicina, "cena": cena, "em": "KOS"})
 
-    return {
-        "st_dokumenta": st_dokumenta,
-        "znesek_brez_ddv": znesek_brez_ddv,
-        "znesek_z_ddv": znesek_z_ddv,
-        "postavke": postavke
-    }
+    return {"st_dokumenta": st_dokumenta, "znesek_brez_ddv": znesek_brez_ddv, "znesek_z_ddv": znesek_z_ddv, "postavke": postavke}
 
 def parse_uploaded_file(uploaded_file, doc_type):
     text = ""
+    postavke = []
     try:
         with pdfplumber.open(uploaded_file) as pdf:
             for page in pdf.pages:
                 extracted = page.extract_text()
                 if extracted: text += extracted + "\n"
     except Exception as e:
-        print(f"Napaka pri branju PDF: {e}")
         return {"postavke": [], "st_dokumenta": "Napaka pri branju"}
 
-    return parse_pasted_text(text, doc_type)
+    lines = text.split('\n')
+    for line in lines:
+        line = line.strip()
+        # Poiščemo vrstice, ki se začnejo s 6-mestno šifro (za račun)
+        match = re.search(r'^(\d{6})\s+(.+?)\s+([\d.,]+)\s*KOM\s+([\d.,]+)\s+([\d.,]+)', line)
+        if match:
+            sifra = match.group(1)
+            naziv = re.sub(r'\s*Blokada:.*', '', match.group(2)).strip()
+            
+            # Pravilni stolpci: Količina (3), Cena/EM (4), Vrednost (5)
+            try: kolicina = float(match.group(3).replace('.', '').replace(',', '.'))
+            except: kolicina = 0.0
+            try: cena = float(match.group(4).replace('.', '').replace(',', '.'))
+            except: cena = 0.0
+            
+            postavke.append({"sifra": sifra, "naziv": naziv, "kolicina": kolicina, "cena": cena, "em": "KOM"})
+
+    return {"st_dokumenta": "Neznano", "znesek_brez_ddv": 0.0, "znesek_z_ddv": 0.0, "postavke": postavke}
