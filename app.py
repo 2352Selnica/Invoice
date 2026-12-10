@@ -20,10 +20,6 @@ if 'prevzemnica' not in st.session_state: st.session_state.prevzemnica = None
 if 'racun' not in st.session_state: st.session_state.racun = None
 if 'pdf_bytes' not in st.session_state: st.session_state.pdf_bytes = None
 if 'mapping' not in st.session_state: 
-    # Preverimo, ali mapping že obstaja v pomnilniku, sicer naložimo privzetega
-    st.session_state.mapping = {}
-if 'packaging' not in st.session_state: 
-    st.session_state.packaging = {}
     try:
         from sample_data import DEFAULT_MAPPING
         st.session_state.mapping = DEFAULT_MAPPING
@@ -60,11 +56,11 @@ with tab1:
     with col1:
         st.markdown("**1. Naročilnica**")
         paste_nar = st.text_area("Prilepite podatke", height=150, key="text_nar")
-    if st.button("Uvozi naročilnico"):
+        if st.button("Uvozi naročilnico"):
             st.session_state.narocilnica = parse_pasted_text(paste_nar, "narocilnica")
             st.success("Naročilnica uvožena!")
         
-            if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
+        if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
             df_nar = pd.DataFrame(st.session_state.narocilnica['postavke'])
             cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'em', 'cena'] if c in df_nar.columns]
             st.dataframe(df_nar[cols_to_show], use_container_width=True, hide_index=True, height=200)
@@ -177,14 +173,13 @@ with tab4:
         left_col, right_col = st.columns([2, 1])
         
         with left_col:
-                       # Izračunamo skupne zneske iz postavk, če jih dokument nima
+            # Izračunamo skupne zneske iz postavk, če jih dokument nima
             nar_skupaj = nar.get('znesek_brez_ddv', 0)
             if nar_skupaj == 0 and nar.get('postavke'):
                 nar_skupaj = sum(p.get('kolicina', 0) * p.get('cena', 0) for p in nar.get('postavke', []))
                 
             prev_skupaj = prev.get('znesek_brez_ddv', 0)
             if prev_skupaj == 0 and prev.get('postavke') and nar.get('postavke'):
-                # Za prevzemnico vzamemo količine in jih pomnožimo s cenami iz naročilnice (po šifri)
                 nar_cene = {str(p.get('sifra')): p.get('cena', 0) for p in nar.get('postavke', [])}
                 prev_skupaj = sum(p.get('kolicina', 0) * nar_cene.get(str(p.get('sifra')), 0) for p in prev.get('postavke', []))
             
@@ -247,7 +242,7 @@ with tab4:
                 cena_rac = rp.get("cena", 0) or 0
                 kolicina_rac = rp.get('kolicina', '-')
                 if rp.get('kolicina_osnovna') and rp.get('kolicina_osnovna') != rp.get('kolicina'):
-                     kolicina_rac = f"{rp.get('kolicina')} (={rp.get('kolicina_osnovna'):.2f} KOS)"
+                     kolicina_rac = f"{rp.get('kolicina')} (={rp.get('kolicina_osnovna'):.2f} {n.get('em','')})"
                 
                 rows.append({
                     "POZ": rp.get("poz", "-"), 
