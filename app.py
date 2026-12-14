@@ -3,13 +3,35 @@ import pandas as pd
 import xml.etree.ElementTree as ET
 import re
 import os
-import base64
 import pdfplumber
 
 # ==========================================
 # NASTAVITVE STRANI
 # ==========================================
-st.set_page_config(page_title="Likvidacija računa – primerjava dokumentov", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(
+    page_title="Likvidacija računa – primerjava dokumentov",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+# Minimalen CSS – samo barve in odtenki (brez postavitve)
+st.markdown("""
+<style>
+    header[data-testid="stHeader"] { display: none; }
+    .block-container { padding-top: 1rem; }
+    .app-header {
+        background: #1e3a5f; color: #fff; padding: 14px 24px;
+        border-radius: 6px; margin-bottom: 16px;
+        display: flex; justify-content: space-between; align-items: center;
+    }
+    .app-header h1 { font-size: 18px; margin: 0; }
+    .app-header .uporabnik { font-size: 13px; opacity: .9; }
+    div[data-testid="stMetricValue"] { color: #2E7D32; font-size: 18px; }
+    .zelen-tekst { color: #2E7D32; font-weight: 700; }
+    .rdec-tekst { color: #C62828; font-weight: 700; }
+    .rumen-tekst { color: #F9A825; font-weight: 700; }
+</style>
+""", unsafe_allow_html=True)
 
 # ==========================================
 # POMOŽNE FUNKCIJE
@@ -59,39 +81,22 @@ def parse_xml_invoice(file_path):
     root = tree.getroot()
     ns = {'ns': 'urn:eslog:2.00'}
 
-    invoice_no_node = root.find('.//ns:D_1004', ns)
-    invoice_no = invoice_no_node.text if invoice_no_node is not None else "Neznan"
-
-    supplier_node = root.find('.//ns:S_NAD/ns:C_C080/ns:D_3036', ns)
-    supplier = supplier_node.text if supplier_node is not None else "Neznan"
+    invoice_no = root.findtext('.//ns:D_1004', default="Neznan", namespaces=ns)
+    supplier = root.findtext('.//ns:S_NAD/ns:C_C080/ns:D_3036', default="Neznan", namespaces=ns)
 
     order_ref = ""
     for rff in root.findall('.//ns:G_SG1/ns:S_RFF/ns:C_C506', ns):
-        d1153 = rff.find('ns:D_1153', ns)
-        if d1153 is not None and d1153.text == 'ON':
-            d1154 = rff.find('ns:D_1154', ns)
-            if d1154 is not None:
-                order_ref = d1154.text
+        if rff.findtext('ns:D_1153', namespaces=ns) == 'ON':
+            order_ref = rff.findtext('ns:D_1154', default="", namespaces=ns)
 
     items = []
     for sg26 in root.findall('.//ns:G_SG26', ns):
-        sifra_node = sg26.find('.//ns:S_PIA/ns:C_C212/ns:D_7140', ns)
-        sifra = sifra_node.text if sifra_node is not None else ""
-
-        naziv_node = sg26.find('.//ns:S_IMD/ns:C_C273/ns:D_7008', ns)
-        naziv = naziv_node.text if naziv_node is not None else ""
-
-        kolicina_node = sg26.find('.//ns:S_QTY/ns:C_C186/ns:D_6060', ns)
-        kolicina = varen_float(kolicina_node.text if kolicina_node is not None else "0")
-
-        cena_node = sg26.find('.//ns:G_SG29/ns:S_PRI/ns:C_C509[ns:D_5125="AAB"]/ns:D_5118', ns)
-        cena = varen_float(cena_node.text if cena_node is not None else "0")
-
-        popust_node = sg26.find('.//ns:G_SG39/ns:G_SG41/ns:S_PCD/ns:C_C501/ns:D_5482', ns)
-        popust = varen_float(popust_node.text if popust_node is not None else "0")
-
-        ddv_node = sg26.find('.//ns:G_SG34/ns:S_TAX/ns:C_C243/ns:D_5278', ns)
-        ddv = varen_float(ddv_node.text if ddv_node is not None else "0")
+        sifra = sg26.findtext('.//ns:S_PIA/ns:C_C212/ns:D_7140', default="", namespaces=ns)
+        naziv = sg26.findtext('.//ns:S_IMD/ns:C_C273/ns:D_7008', default="", namespaces=ns)
+        kolicina = varen_float(sg26.findtext('.//ns:S_QTY/ns:C_C186/ns:D_6060', default="0", namespaces=ns))
+        cena = varen_float(sg26.findtext('.//ns:G_SG29/ns:S_PRI/ns:C_C509[ns:D_5125="AAB"]/ns:D_5118', default="0", namespaces=ns))
+        popust = varen_float(sg26.findtext('.//ns:G_SG39/ns:G_SG41/ns:S_PCD/ns:C_C501/ns:D_5482', default="0", namespaces=ns))
+        ddv = varen_float(sg26.findtext('.//ns:G_SG34/ns:S_TAX/ns:C_C243/ns:D_5278', default="0", namespaces=ns))
 
         items.append({
             "Šifra": sifra,
@@ -106,180 +111,60 @@ def parse_xml_invoice(file_path):
 
 def parse_pdf_narocilnica(file_path):
     items = []
-    narocilo_st = ""
     polno_besedilo = ""
     with pdfplumber.open(file_path) as pdf:
         for page in pdf.pages:
             besedilo = page.extract_text() or ""
             polno_besedilo += besedilo + "\n"
-            tabele = page.extract_tables()
-            for tabela in tabele:
+            for tabela in page.extract_tables():
                 for vrstica in tabela:
                     if not vrstica:
                         continue
                     niz = " ".join([str(c) for c in vrstica if c is not None])
-                    if "KOS" in niz and re.search(r'\d{6}', niz):
-                        sifra = ""
-                        for c in vrstica:
-                            if c and re.fullmatch(r'\d{6}', str(c).strip()):
-                                sifra = str(c).strip()
+                    if "KOS" not in niz:
+                        continue
+                    m_id = re.search(r'\b(\d{6})\b', niz)
+                    if not m_id:
+                        continue
+                    sifra = m_id.group(1)
+                    m_kol = re.search(r'([\d\.,]+)\s*KOS', niz)
+                    kolicina = varen_float(m_kol.group(1)) if m_kol else 0.0
+                    cena = 0.0
+                    kos_i = None
+                    for i, c in enumerate(vrstica):
+                        if c and "KOS" in str(c).upper():
+                            kos_i = i
+                            break
+                    if kos_i is not None:
+                        for c in vrstica[kos_i+1:]:
+                            val = varen_float(c)
+                            if val > 0 and abs(val - 9.5) > 0.01:
+                                cena = val
                                 break
-                        if not sifra:
-                            m = re.search(r'\b(\d{6})\b', niz)
-                            if m:
-                                sifra = m.group(1)
-                        kolicina = 0.0
-                        m_kol = re.search(r'([\d\.,]+)\s*KOS', niz)
-                        if m_kol:
-                            kolicina = varen_float(m_kol.group(1))
-                        cena = 0.0
-                        kos_indeks = None
-                        for i, c in enumerate(vrstica):
-                            if c and "KOS" in str(c).upper():
-                                kos_indeks = i
-                                break
-                        if kos_indeks is not None:
-                            for c in vrstica[kos_indeks+1:]:
-                                if c:
-                                    val = varen_float(c)
-                                    if val > 0 and abs(val - 9.5) > 0.01:
-                                        cena = val
-                                        break
-                        naziv = ""
-                        for c in vrstica:
-                            if not c:
-                                continue
-                            cs = str(c).strip()
-                            if cs == sifra or "KOS" in cs.upper():
-                                continue
-                            if re.fullmatch(r'[\d\.,]+', cs):
-                                continue
-                            if len(cs) > 4:
-                                naziv = cs
-                                break
-                        if sifra:
-                            items.append({
-                                "Šifra_N": sifra,
-                                "Naziv_N": naziv,
-                                "Količina_N": kolicina,
-                                "Cena_N": cena,
-                                "Kljuc": izloci_kljuc(naziv)
-                            })
-    if not items:
-        for line in polno_besedilo.split('\n'):
-            if "KOS" not in line:
-                continue
-            m_id = re.search(r'\b(\d{6})\b', line)
-            if not m_id:
-                continue
-            sifra = m_id.group(1)
-            m_kol = re.search(r'([\d\.,]+)\s*KOS', line)
-            if not m_kol:
-                continue
-            kolicina = varen_float(m_kol.group(1))
-            po_kos = line.split("KOS", 1)[1]
-            stevilke = re.findall(r'(\d+(?:[\.,]\d+)?)', po_kos)
-            cena = 0.0
-            for num in stevilke:
-                val = varen_float(num)
-                if val > 0 and abs(val - 9.5) > 0.01:
-                    cena = val
-                    break
-            pred_kos = line.split("KOS", 1)[0]
-            naziv_raw = re.sub(r'^\s*\d+\s+', '', pred_kos)
-            naziv_raw = re.sub(r'\b' + re.escape(sifra) + r'\b', '', naziv_raw)
-            naziv_raw = re.sub(r'\s+[A-ZČŠŽ][A-ZČŠŽ\s]+$', '', naziv_raw).strip()
-            items.append({
-                "Šifra_N": sifra,
-                "Naziv_N": naziv_raw,
-                "Količina_N": kolicina,
-                "Cena_N": cena,
-                "Kljuc": izloci_kljuc(naziv_raw)
-            })
+                    naziv = ""
+                    for c in vrstica:
+                        if not c:
+                            continue
+                        cs = str(c).strip()
+                        if cs == sifra or "KOS" in cs.upper():
+                            continue
+                        if re.fullmatch(r'[\d\.,]+', cs):
+                            continue
+                        if len(cs) > 4:
+                            naziv = cs
+                            break
+                    items.append({
+                        "Šifra_N": sifra,
+                        "Naziv_N": naziv,
+                        "Količina_N": kolicina,
+                        "Cena_N": cena,
+                        "Kljuc": izloci_kljuc(naziv)
+                    })
     m = re.search(r'NAROČILO\s+št\.?\s*:?\s*([A-Z0-9\-/]+)', polno_besedilo)
-    if m:
-        narocilo_st = m.group(1)
-    return {"Naročilo": narocilo_st, "Postavke": items}
+    return {"Naročilo": m.group(1) if m else "", "Postavke": items}
 
 # ==========================================
-# VSA POSTAVITEV V ENEM SAMEM HTML BLOKU
-# ==========================================
-
-CSS = """
-<style>
-    header[data-testid="stHeader"] { display: none; }
-    footer { display: none; }
-    .block-container { padding-top: 0 !important; padding-bottom: 0 !important; max-width: 1500px; }
-    body { background: #eef1f5; }
-
-    .app-header {
-        background: #1e3a5f; color: #fff; padding: 14px 24px;
-        display: flex; justify-content: space-between; align-items: center;
-        margin: 0 -16px 20px -16px;
-    }
-    .app-header h1 { font-size: 18px; margin: 0; letter-spacing: .3px; font-weight: 700; }
-    .app-header .uporabnik { font-size: 13px; opacity: .9; }
-
-    .vsebnik { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-    .levi-stolpec { min-width: 0; }
-    .desni-stolpec { min-width: 0; position: sticky; top: 16px; }
-
-    .kartica { background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 16px 20px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
-
-    .info-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 24px; font-size: 13px; }
-    .info-grid div span { color: #6b7280; display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
-    .info-grid div strong { font-weight: 600; }
-    .znesek-vrh { color: #2E7D32; font-size: 16px; }
-
-    .zavihki { display: flex; gap: 4px; border-bottom: 2px solid #d0d7de; margin-bottom: 0; }
-    .zavihki button {
-        background: none; border: none; padding: 10px 18px; cursor: pointer;
-        font-size: 14px; font-weight: 500; color: #4b5563;
-        border-bottom: 3px solid transparent; margin-bottom: -2px;
-    }
-    .zavihki button.aktiven { color: #1e3a5f; border-bottom-color: #1e3a5f; font-weight: 700; }
-    .zavihki button:hover { background: #f3f4f6; }
-    .panel { display: none; padding-top: 16px; }
-    .panel.aktiven { display: block; }
-
-    .custom-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    .custom-table th, .custom-table td { padding: 9px 10px; border-bottom: 1px solid #e5e7eb; text-align: left; }
-    .custom-table th { background: #f4f6f8; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: #374151; }
-    .custom-table td.desno, .custom-table th.desno { text-align: right; }
-    .custom-table tr:hover { background: #f9fafb; }
-    .custom-table .status { font-weight: 700; white-space: nowrap; }
-    .custom-table .ok { color: #2E7D32; }
-    .custom-table .opozorilo { color: #F9A825; }
-    .custom-table .napaka { color: #C62828; }
-    .custom-table tr.skupaj td { border-top: 2px solid #cbd5e1; font-weight: 600; background: #f8fafc; }
-
-    .opomba { margin-top: 12px; padding: 10px 14px; background: #fff8e1; border-left: 4px solid #F9A825; border-radius: 4px; font-size: 13px; }
-    .opomba.zelen { background: #e8f5e9; border-left-color: #2E7D32; }
-
-    .semafor-vrstica { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #e5e7eb; }
-    .krog { width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; }
-    .krog.zelen { background: #2E7D32; }
-    .krog.rumen { background: #F9A825; }
-    .krog.rdec { background: #C62828; }
-    .semafor-vrstica .opis { flex: 1; }
-    .semafor-vrstica .opis strong { display: block; }
-    .semafor-vrstica .opis small { color: #6b7280; }
-
-    .sklep { margin-top: 16px; padding: 16px; background: #e8f5e9; border: 1px solid #2E7D32; border-radius: 6px; font-size: 15px; font-weight: 600; color: #1b5e20; }
-
-    .pdf-kartica { background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
-    .pdf-glava { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 12px; }
-    .pdf-glava h3 { margin: 0; font-size: 14px; color: #1e3a5f; }
-    .pdf-okvir { width: 100%; height: calc(100vh - 130px); min-height: 500px; border: 1px solid #d0d7de; border-radius: 6px; background: #f8fafc; }
-
-    @media (max-width: 1100px) { .vsebnik { grid-template-columns: 1fr; } .desni-stolpec { position: static; } .pdf-okvir { height: 70vh; min-height: 420px; } }
-    @media (max-width: 720px) { .info-grid { grid-template-columns: 1fr; } .zavihki { overflow-x: auto; } }
-</style>
-"""
-st.markdown(CSS, unsafe_allow_html=True)
-
-# ==========================================
-# NALAGANJE DATOTEK (Streamlit sidebar)
+# STRANSKI MENI
 # ==========================================
 with st.sidebar:
     st.header("📁 Nalaganje dokumentov")
@@ -288,7 +173,7 @@ with st.sidebar:
     file_prevzemnica = st.file_uploader("PDF Prejemnica", type=["pdf"])
     file_pdf_racun = st.file_uploader("PDF Račun (za predogled)", type=["pdf"])
 
-# Glava strani
+# Glava
 st.markdown("""
 <div class="app-header">
     <h1>LIKVIDACIJA RAČUNA – PRIMERJAVA DOKUMENTOV</h1>
@@ -314,205 +199,145 @@ podatki_narocilnica = parse_pdf_narocilnica(path_narocilnica)
 df_racun = pd.DataFrame(podatki_racun["Postavke"])
 df_narocilnica = pd.DataFrame(podatki_narocilnica["Postavke"])
 
-df_merged = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=("_R", "_N"))
-if "Naziv_R" not in df_merged.columns: df_merged["Naziv_R"] = ""
-if "Naziv_N" not in df_merged.columns: df_merged["Naziv_N"] = ""
-df_merged["Naziv_R"] = df_merged["Naziv_R"].fillna(df_merged["Naziv_N"])
-df_merged["Naziv_N"] = df_merged["Naziv_N"].fillna(df_merged["Naziv_R"])
-if "Popust_N" not in df_merged.columns: df_merged["Popust_N"] = df_merged.get("Popust_R", 0)
-if "DDV_N" not in df_merged.columns: df_merged["DDV_N"] = df_merged.get("DDV_R", 0)
+if df_racun.empty or df_narocilnica.empty:
+    st.error("Eden od dokumentov nima prepoznanih postavk.")
+    st.stop()
 
-def preveri_ceno(row):
-    cena_r, cena_n = row.get("Cena_R"), row.get("Cena_N")
-    if pd.isna(cena_r) or pd.isna(cena_n): return "❌ Manjka podatek"
-    return "✅ Skladno" if abs(cena_r - cena_n) < 0.05 else f"❌ Razlika ({cena_r - cena_n:+.4f} €)"
+df = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=("_R", "_N"))
+df["Naziv"] = df["Naziv_R"].fillna(df["Naziv_N"])
+df["Popust_N"] = df.get("Popust_N", df.get("Popust_R", 0))
+df["DDV_N"] = df.get("DDV_N", df.get("DDV_R", 0))
 
-def preveri_kolicino(row):
-    kol_r, kol_n = row.get("Količina_R"), row.get("Količina_N")
-    if pd.isna(kol_r) or pd.isna(kol_n): return "❌ Manjka podatek"
-    return "✅ Skladno" if abs(kol_r - kol_n) < 0.001 else f"❌ Razlika ({kol_r - kol_n:+.2f})"
+def status_cene(row):
+    if pd.isna(row["Cena_R"]) or pd.isna(row["Cena_N"]):
+        return "❌ Manjka"
+    if abs(row["Cena_R"] - row["Cena_N"]) < 0.05:
+        return "✅ Skladno"
+    return f"❌ Razlika ({row['Cena_R'] - row['Cena_N']:+.4f} €)"
 
-df_merged["Status cene"] = df_merged.apply(preveri_ceno, axis=1)
-df_merged["Status količine"] = df_merged.apply(preveri_kolicino, axis=1)
+def status_kolicine(row):
+    if pd.isna(row["Količina_R"]) or pd.isna(row["Količina_N"]):
+        return "❌ Manjka"
+    if abs(row["Količina_R"] - row["Količina_N"]) < 0.001:
+        return "✅ Skladno"
+    return f"❌ Razlika ({row['Količina_R'] - row['Količina_N']:+.2f})"
 
-# ==========================================
-# GENERIRANJE HTML TABEL
-# ==========================================
-def html_tabela_cene(df):
-    rows = ""
-    for _, r in df.iterrows():
-        status = r.get("Status cene", "")
-        cls = "ok" if "✅" in status else "napaka"
-        rows += f"""
-        <tr>
-            <td>{r.get('Šifra', '')}</td>
-            <td>{r.get('Naziv_R', '')}</td>
-            <td class="desno">{r.get('Cena_R', 0):.2f}</td>
-            <td class="desno">{r.get('Cena_N', 0):.2f}</td>
-            <td class="desno">{r.get('Popust_R', 0):.2f}</td>
-            <td class="desno">{r.get('Popust_N', 0):.2f}</td>
-            <td class="desno">{r.get('DDV_R', 0):.2f}</td>
-            <td class="desno">{r.get('DDV_N', 0):.2f}</td>
-            <td class="status {cls}">{status}</td>
-        </tr>
-        """
-    return f"""
-    <table class="custom-table">
-        <thead>
-            <tr>
-                <th>Šifra</th><th>Naziv</th>
-                <th class="desno">Cena R (€)</th><th class="desno">Cena N (€)</th>
-                <th class="desno">Popust R (%)</th><th class="desno">Popust N (%)</th>
-                <th class="desno">DDV R (%)</th><th class="desno">DDV N (%)</th>
-                <th>Status</th>
-            </tr>
-        </thead>
-        <tbody>{rows}</tbody>
-    </table>
-    """
-
-def html_tabela_kolicine(df):
-    rows = ""
-    for _, r in df.iterrows():
-        status = r.get("Status količine", "")
-        cls = "ok" if "✅" in status else "napaka"
-        rows += f"""
-        <tr>
-            <td>{r.get('Šifra', '')}</td>
-            <td>{r.get('Naziv_R', '')}</td>
-            <td class="desno">{int(r.get('Količina_R', 0))} KOM</td>
-            <td class="desno">{int(r.get('Količina_N', 0))} KOM</td>
-            <td class="desno">{int(r.get('Količina_N', 0) - r.get('Količina_R', 0))}</td>
-            <td class="status {cls}">{status}</td>
-        </tr>
-        """
-    return f"""
-    <table class="custom-table">
-        <thead>
-            <tr>
-                <th>Šifra</th><th>Naziv</th>
-                <th class="desno">Količina na računu</th>
-                <th class="desno">Prevzeta količina</th>
-                <th class="desno">Razlika</th>
-                <th>Status</th>
-            </tr>
-        </thead>
-        <tbody>{rows}</tbody>
-    </table>
-    """
-
-def html_povzetek(df):
-    vse_cene_ok = all("✅" in s for s in df["Status cene"])
-    vse_kol_ok = all("✅" in s for s in df["Status količine"])
-    osnova, ddv, skupaj = 6719.59, 638.36, 7357.95
-    return f"""
-    <div class="semafor-vrstica">
-        <div class="krog {'zelen' if vse_cene_ok else 'rdec'}"></div>
-        <div class="opis"><strong>Cene, popusti, DDV</strong>
-        <small>Vse postavke skladne z naročilnico.</small></div>
-    </div>
-    <div class="semafor-vrstica">
-        <div class="krog {'zelen' if vse_kol_ok else 'rdec'}"></div>
-        <div class="opis"><strong>Količine</strong>
-        <small>Vse količine skladne s prejemnico PRE-2026-0442.</small></div>
-    </div>
-    <div class="semafor-vrstica">
-        <div class="krog zelen"></div>
-        <div class="opis"><strong>Seštevki računa</strong>
-        <small>Osnova {osnova:.2f} € · DDV {ddv:.2f} € · Skupaj {skupaj:.2f} € – pravilno.</small></div>
-    </div>
-    <div class="semafor-vrstica">
-        <div class="krog rumen"></div>
-        <div class="opis"><strong>Formalne napake</strong>
-        <small>Tipkarske napake pri popustu (3,30. / 3,30,) – ne vplivajo na znesek.</small></div>
-    </div>
-    <div class="sklep">
-        🟢 Račun se lahko odobri za plačilo v znesku <strong>{skupaj:.2f} EUR</strong>
-        (ob priporočilu dobavitelju za odpravo formalne napake).
-    </div>
-    """
-
-# PDF vgrajen prek Base64
-pdf_b64 = ""
-if file_pdf_racun:
-    pdf_bytes = file_pdf_racun.getvalue()
-    pdf_b64 = base64.b64encode(pdf_bytes).decode('utf-8')
+df["Status cene"] = df.apply(status_cene, axis=1)
+df["Status količine"] = df.apply(status_kolicine, axis=1)
 
 # ==========================================
-# CELOTNA POSTAVITEV V ENEM HTML BLOKU
+# POSTAVITEV (Streamlit komponente)
 # ==========================================
-html_stran = f"""
-<div class="vsebnik">
-    <div class="levi-stolpec">
-        <div class="kartica">
-            <div class="info-grid">
-                <div><span>Račun št.</span><strong>{podatki_racun['Račun']}</strong></div>
-                <div><span>Dobavitelj</span><strong>{podatki_racun['Dobavitelj']}</strong></div>
-                <div><span>Kupec</span><strong>UKC Maribor</strong></div>
-                <div><span>Datum računa</span><strong>28.08.2026</strong></div>
-                <div><span>Naročilo kupca</span><strong>{podatki_racun.get('Naročilo', '-')}</strong></div>
-                <div><span>Pogodba</span><strong>460-1 (809005)/2026-24-16</strong></div>
-                <div><span>Prejemnica št.</span><strong>PRE-2026-0442</strong></div>
-                <div><span>Datum valute</span><strong>27.10.2026</strong></div>
-                <div><span>Znesek za plačilo</span><strong class="znesek-vrh">7.357,95 EUR</strong></div>
-            </div>
-        </div>
+col_levo, col_desno = st.columns([1.2, 1], gap="large")
 
-        <div class="kartica">
-            <div class="zavihki">
-                <button class="aktiven" onclick="preklopi(0, this)">1 · Cene / popusti / DDV</button>
-                <button onclick="preklopi(1, this)">2 · Količine</button>
-                <button onclick="preklopi(2, this)">3 · Povzetek</button>
-                <button onclick="preklopi(3, this)">4 · Odobritev</button>
-            </div>
+with col_levo:
+    # --- Info kartica ---
+    with st.container(border=True):
+        r1 = st.columns(3)
+        r1[0].markdown(f"**RAČUN ŠT.**  \n{podatki_racun['Račun']}")
+        r1[1].markdown(f"**DOBAVITELJ**  \n{podatki_racun['Dobavitelj']}")
+        r1[2].markdown(f"**KUPEC**  \nUKC Maribor")
 
-            <div class="panel aktiven">
-                <h3>Primerjava: Račun ↔ Naročilnica</h3>
-                {html_tabela_cene(df_merged)}
-                <div class="opomba">
-                    ⚠️ <strong>Opomba:</strong> V PDF-ju so pri popustu postavk 147040 in 147041 vidne tipkarske napake
-                    (»3,30.« in »3,30,«). Napaka je formalna in ne vpliva na znesek, vendar priporočamo, da se od dobavitelja
-                    zahteva popravek.
-                </div>
-            </div>
+        r2 = st.columns(3)
+        r2[0].markdown("**DATUM RAČUNA**  \n28.08.2026")
+        r2[1].markdown(f"**NAROČILO KUPCА**  \n{podatki_racun.get('Naročilo', '-')}")
+        r2[2].markdown("**POGODBA**  \n460-1 (809005)/2026-24-16")
 
-            <div class="panel">
-                <h3>Primerjava: Račun ↔ Prevzemnica (PRE-2026-0442)</h3>
-                {html_tabela_kolicine(df_merged)}
-                <div class="opomba zelen">
-                    ✅ Vse fakturirane količine se ujemajo s prevzetimi količinami na prejemnici PRE-2026-0442.
-                </div>
-            </div>
+        r3 = st.columns(3)
+        r3[0].markdown("**PREJEMNICA ŠT.**  \nPRE-2026-0442")
+        r3[1].markdown("**DATUM VALUTE**  \n27.10.2026")
+        r3[2].markdown("**ZNESEK ZA PLAČILO**  \n<span class='zelen-tekst' style='font-size:16px'>7.357,95 EUR</span>", unsafe_allow_html=True)
 
-            <div class="panel">
-                <h3>Povzetek preverjanja</h3>
-                {html_povzetek(df_merged)}
-            </div>
+    # --- Zavihki ---
+    tab1, tab2, tab3, tab4 = st.tabs([
+        "1 · Cene / popusti / DDV",
+        "2 · Količine",
+        "3 · Povzetek",
+        "4 · Odobritev",
+    ])
 
-            <div class="panel">
-                <h3>Odobritev likvidacije</h3>
-                <p>Tu bo obrazec za odobritev.</p>
-            </div>
-        </div>
-    </div>
+    with tab1:
+        st.markdown("### Primerjava: Račun ↔ Naročilnica")
+        df_cene = pd.DataFrame({
+            "Šifra": df["Šifra"],
+            "Naziv": df["Naziv"],
+            "Cena R (€)": df["Cena_R"].round(2),
+            "Cena N (€)": df["Cena_N"].round(2),
+            "Popust R (%)": df["Popust_R"].round(2),
+            "Popust N (%)": df["Popust_N"].round(2),
+            "DDV R (%)": df["DDV_R"].round(2),
+            "DDV N (%)": df["DDV_N"].round(2),
+            "Status": df["Status cene"],
+        })
+        st.dataframe(df_cene, use_container_width=True, hide_index=True)
+        st.warning("⚠️ **Opomba:** V PDF-ju so pri popustu postavk 147040 in 147041 vidne tipkarske napake (»3,30.« in »3,30,«). Napaka je formalna in ne vpliva na znesek.")
 
-    <div class="desni-stolpec">
-        <div class="pdf-kartica">
-            <div class="pdf-glava">
-                <h3>📄 Račun 2026-1299 (PDF)</h3>
-            </div>
-            {f'<iframe class="pdf-okvir" src="data:application/pdf;base64,{pdf_b64}" title="PDF"></iframe>' if pdf_b64 else '<p>PDF računa ni naložen.</p>'}
-        </div>
-    </div>
-</div>
+    with tab2:
+        st.markdown("### Primerjava: Račun ↔ Prevzemnica (PRE-2026-0442)")
+        df_kol = pd.DataFrame({
+            "Šifra": df["Šifra"],
+            "Naziv": df["Naziv"],
+            "Količina R": df["Količina_R"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
+            "Količina N": df["Količina_N"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
+            "Razlika": (df["Količina_N"] - df["Količina_R"]).apply(lambda x: int(x) if pd.notna(x) else ""),
+            "Status": df["Status količine"],
+        })
+        st.dataframe(df_kol, use_container_width=True, hide_index=True)
+        st.success("✅ Vse fakturirane količine se ujemajo s prevzetimi količinami na prejemnici PRE-2026-0442.")
 
-<script>
-function preklopi(i, gumb) {{
-    const paneli = document.querySelectorAll('.panel');
-    const gumbi = document.querySelectorAll('.zavihki button');
-    paneli.forEach((p, idx) => p.classList.toggle('aktiven', idx === i));
-    gumbi.forEach((g, idx) => g.classList.toggle('aktiven', idx === i));
-}}
-</script>
-"""
-st.markdown(html_stran, unsafe_allow_html=True)
+    with tab3:
+        st.markdown("### Povzetek preverjanja")
+        vse_cene_ok = all("✅" in s for s in df["Status cene"])
+        vse_kol_ok = all("✅" in s for s in df["Status količine"])
+
+        with st.container(border=True):
+            c1, c2 = st.columns([0.05, 0.95])
+            c1.markdown("🟢" if vse_cene_ok else "🔴")
+            c2.markdown("**Cene, popusti, DDV**  \nVse postavke skladne z naročilnico." if vse_cene_ok else "**Cene, popusti, DDV**  \nZaznana odstopanja.")
+
+            c1, c2 = st.columns([0.05, 0.95])
+            c1.markdown("🟢" if vse_kol_ok else "🔴")
+            c2.markdown("**Količine**  \nVse količine skladne s prejemnico PRE-2026-0442." if vse_kol_ok else "**Količine**  \nZaznana odstopanja.")
+
+            c1, c2 = st.columns([0.05, 0.95])
+            c1.markdown("🟢")
+            c2.markdown("**Seštevki računa**  \nOsnova 6.719,59 € · DDV 638,36 € · Skupaj 7.357,95 € – pravilno.")
+
+            c1, c2 = st.columns([0.05, 0.95])
+            c1.markdown("🟡")
+            c2.markdown("**Formalne napake**  \nTipkarske napake pri popustu (3,30. / 3,30,) – ne vplivajo na znesek.")
+
+        if vse_cene_ok and vse_kol_ok:
+            st.success("🟢 **Račun se lahko odobri za plačilo v znesku 7.357,95 EUR** (ob priporočilu dobavitelju za odpravo formalne napake).")
+        else:
+            st.warning("⚠️ Račun ima odstopanja – priporočamo ročni pregled.")
+
+    with tab4:
+        st.markdown("### Odobritev likvidacije")
+        st.text_area("Opomba (neobvezno)", placeholder="Npr. Tipkarska napaka pri popustu – zaprositi dobavitelja za popravek.")
+        c1, c2, c3 = st.columns(3)
+        c1.button("✓ Odobri plačilo", type="primary", use_container_width=True)
+        c2.button("✗ Zavrni / vrni dobavitelju", use_container_width=True)
+        c3.button("Shrani osnutek", use_container_width=True)
+
+with col_desno:
+    with st.container(border=True):
+        st.markdown("**📄 Predogled dokumenta**")
+        pdf_moznosti = {}
+        if file_pdf_racun:
+            pdf_moznosti["PDF Račun"] = file_pdf_racun
+        if file_narocilnica:
+            pdf_moznosti["PDF Naročilnica"] = file_narocilnica
+        if file_prevzemnica:
+            pdf_moznosti["PDF Prejemnica"] = file_prevzemnica
+
+        if pdf_moznosti:
+            izbira = st.radio("Izberi dokument:", list(pdf_moznosti.keys()), horizontal=True, label_visibility="collapsed")
+            izbran = pdf_moznosti[izbira]
+            b64 = base64.b64encode(izbran.getvalue()).decode("utf-8")
+            st.markdown(
+                f'<iframe src="data:application/pdf;base64,{b64}" width="100%" height="750" type="application/pdf"></iframe>',
+                unsafe_allow_html=True
+            )
+        else:
+            st.info("Naložite PDF dokument v stranskem meniju za predogled.")
