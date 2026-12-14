@@ -71,50 +71,39 @@ def parse_pdf_narocilnica(file_path):
     items = []
     with pdfplumber.open(file_path) as pdf:
         for page in pdf.pages:
-            # Izluščimo besedilo cele strani
             text = page.extract_text()
             if not text:
                 continue
             
-            # Razbijemo na vrstice
+            # Združimo vrstice, da dobimo celotne stavke (prelomi vrstic v PDF-ju)
             lines = text.split('\n')
             
-            # Poiščemo vrstice, ki vsebujejo podatke o postavkah (vsebujejo "KOS")
             for line in lines:
                 if "KOS" in line and re.search(r'\d{3,6}', line):
-                    # Preprost parser: poiščemo šifro (6 števk), naziv, količino in ceno
-                    # Primer iz PDF-ja: "1 Fulvestrant AptaPharma 250mg/5ml razt.inj. 113755 APTA MEDIC KOS 12,000 42,1652 505,98 26,00 9,5"
-                    
-                    # Poiščemo 6-mestno šifro
+                    # Poiščemo šifro
                     sifra_match = re.search(r'\b(\d{6})\b', line)
                     if not sifra_match:
                         continue
                     sifra = sifra_match.group(1)
                     
-                    # Poiščemo količino (številka s tremi decimalkami ali celo število pred KOS)
-                    # V vašem PDF-ju je količina zapisana kot "12,000" ali "5,000"
+                    # Poiščemo količino pred KOS
                     kolicina_match = re.search(r'(\d+[\.,]\d{3})\s+KOS', line)
                     if not kolicina_match:
-                        # Poskusimo najti samo celo število pred KOS
                         kolicina_match = re.search(r'(\d+)\s+KOS', line)
-                    
                     if not kolicina_match:
                         continue
                     kolicina = float(kolicina_match.group(1).replace(',', '.'))
                     
-                    # Poiščemo ceno (druga številka za KOS, navadno ima vejico in 4 decimalke ali 2 decimalki)
-                    # Primer: "42,1652" ali "65,3595"
+                    # Poiščemo ceno (prvo število po KOS, ki ni DDV)
                     cene_matches = re.findall(r'(\d+[\.,]\d{2,4})', line)
                     cena = 0.0
-                    if cene_matches:
-                        # Vzamemo prvo ceno za KOS, ki ni količina in ni DDV (9,5)
-                        for c in cene_matches:
-                            val = float(c.replace(',', '.'))
-                            if val != 9.5 and val != kolicina and val > 1.0:
-                                cena = val
-                                break
+                    for c in cene_matches:
+                        val = float(c.replace(',', '.'))
+                        if val != 9.5 and val != kolicina and val > 1.0:
+                            cena = val
+                            break
                     
-                    # Izluščimo še naziv (vse med šifro in "APTA MEDIC" ali "Accord Hea")
+                    # Poiščemo naziv (med šifro in dobaviteljem)
                     naziv_match = re.search(r'\d{6}\s+(.*?)\s+(APTA|Accord|Zentiva)', line)
                     naziv = naziv_match.group(1).strip() if naziv_match else "Neznan artikel"
                     
@@ -167,12 +156,20 @@ except Exception as e:
     st.error(f"Napaka pri branju datotek: {e}")
     st.stop()
 
+# Ustvarimo DataFrame-a
 df_racun = pd.DataFrame(podatki_racun["Postavke"])
 df_narocilnica = pd.DataFrame(podatki_narocilnica)
 
-# Ker se šifre med računom in naročilnico razlikujejo, bomo združili po nazivu (ključni besedi)
-df_racun["Kljuc"] = df_racun["Naziv_R"].str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
-df_narocilnica["Kljuc"] = df_narocilnica["Naziv_N"].str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
+# Preverimo, ali so stolpci pravilno poimenovani
+# Če df_narocilnica nima stolpca Naziv_N (ker parser ni našel), ga dodamo prazen
+if "Naziv_N" not in df_narocilnica.columns:
+    df_narocilnica["Naziv_N"] = ""
+if "Naziv_R" not in df_racun.columns:
+    df_racun["Naziv_R"] = ""
+
+# Ključ za združevanje: uporabimo prvo besedo iz naziva
+df_racun["Kljuc"] = df_racun["Naziv_R"].astype(str).str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
+df_narocilnica["Kljuc"] = df_narocilnica["Naziv_N"].astype(str).str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
 
 # Združimo podatke
 df_merged = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=('_R', '_N'))
@@ -220,7 +217,7 @@ with col_levo:
         
     with tab3:
         st.markdown("### Povzetek preverjanja")
-        # Za pravilno preverjanje upoštevamo le vrstice, kjer imamo podatke iz obeh dokumentov
+        # Upoštevamo le vrstice, kjer imamo podatke iz obeh dokumentov
         veljavne_vrstice = df_merged.dropna(subset=["Cena_R", "Cena_N", "Količina_R", "Količina_N"])
         vse_ok = all("✅" in s for s in veljavne_vrstice["Status cene"]) and all("✅" in s for s in veljavne_vrstice["Status količine"])
         
@@ -237,7 +234,6 @@ with col_levo:
 with col_desno:
     st.subheader("📄 Predogled dokumenta")
     
-    # Preverimo, kateri PDF je naložen za prikaz
     pdf_za_prikaz = None
     if file_pdf_racun:
         pdf_za_prikaz = file_pdf_racun
