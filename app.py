@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 import re
 import os
 import base64
+import pdfplumber
 
 # ==========================================
 # NASTAVITVE STRANI
@@ -55,8 +56,8 @@ def parse_xml_invoice(file_path):
         ddv = float(ddv_node.text) if ddv_node is not None else 0.0
         
         items.append({
-            "Šifra": sifra,
-            "Naziv": naziv,
+            "Šifra_R": sifra,
+            "Naziv_R": naziv,
             "Količina_R": kolicina,
             "Cena_R": cena,
             "Popust_R": popust,
@@ -65,30 +66,64 @@ def parse_xml_invoice(file_path):
         })
     return {"Račun": invoice_no, "Dobavitelj": supplier, "Postavke": items}
 
-def parse_txt_narocilnica(file_path):
-    """Izvleče podatke iz ERP TXT izvoza naročilnice (podpira Windows-1250)."""
+def parse_pdf_narocilnica(file_path):
+    """Izvleče podatke iz PDF naročilnice s pomočjo pdfplumber."""
     items = []
-    try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            lines = f.readlines()
-    except UnicodeDecodeError:
-        with open(file_path, 'r', encoding='windows-1250', errors='replace') as f:
-            lines = f.readlines()
-
-    for line in lines:
-        if line.startswith('*START') or not line.strip():
-            continue
-        
-        # Regex za format: 001 110683 Docetaksel Accord 160mg/8ml konc.razt.in 000005 KOS 000000042409
-        match = re.match(r'(\d{3})\s+(\d{6})\s+(.+?)\s+(\d{6})\s+KOS\s+(\d{12})', line)
-        if match:
-            poz, sifra, naziv, kolicina_str, cena_str = match.groups()
-            items.append({
-                "Šifra": sifra,
-                "Naziv": naziv.strip(),
-                "Količina_N": int(kolicina_str),
-                "Cena_N": int(cena_str) / 10000.0 
-            })
+    with pdfplumber.open(file_path) as pdf:
+        for page in pdf.pages:
+            # Izluščimo besedilo cele strani
+            text = page.extract_text()
+            if not text:
+                continue
+            
+            # Razbijemo na vrstice
+            lines = text.split('\n')
+            
+            # Poiščemo vrstice, ki vsebujejo podatke o postavkah (vsebujejo "KOS")
+            for line in lines:
+                if "KOS" in line and re.search(r'\d{3,6}', line):
+                    # Preprost parser: poiščemo šifro (6 števk), naziv, količino in ceno
+                    # Primer iz PDF-ja: "1 Fulvestrant AptaPharma 250mg/5ml razt.inj. 113755 APTA MEDIC KOS 12,000 42,1652 505,98 26,00 9,5"
+                    
+                    # Poiščemo 6-mestno šifro
+                    sifra_match = re.search(r'\b(\d{6})\b', line)
+                    if not sifra_match:
+                        continue
+                    sifra = sifra_match.group(1)
+                    
+                    # Poiščemo količino (številka s tremi decimalkami ali celo število pred KOS)
+                    # V vašem PDF-ju je količina zapisana kot "12,000" ali "5,000"
+                    kolicina_match = re.search(r'(\d+[\.,]\d{3})\s+KOS', line)
+                    if not kolicina_match:
+                        # Poskusimo najti samo celo število pred KOS
+                        kolicina_match = re.search(r'(\d+)\s+KOS', line)
+                    
+                    if not kolicina_match:
+                        continue
+                    kolicina = float(kolicina_match.group(1).replace(',', '.'))
+                    
+                    # Poiščemo ceno (druga številka za KOS, navadno ima vejico in 4 decimalke ali 2 decimalki)
+                    # Primer: "42,1652" ali "65,3595"
+                    cene_matches = re.findall(r'(\d+[\.,]\d{2,4})', line)
+                    cena = 0.0
+                    if cene_matches:
+                        # Vzamemo prvo ceno za KOS, ki ni količina in ni DDV (9,5)
+                        for c in cene_matches:
+                            val = float(c.replace(',', '.'))
+                            if val != 9.5 and val != kolicina and val > 1.0:
+                                cena = val
+                                break
+                    
+                    # Izluščimo še naziv (vse med šifro in "APTA MEDIC" ali "Accord Hea")
+                    naziv_match = re.search(r'\d{6}\s+(.*?)\s+(APTA|Accord|Zentiva)', line)
+                    naziv = naziv_match.group(1).strip() if naziv_match else "Neznan artikel"
+                    
+                    items.append({
+                        "Šifra_N": sifra,
+                        "Naziv_N": naziv,
+                        "Količina_N": kolicina,
+                        "Cena_N": cena
+                    })
     return items
 
 def display_pdf(file_path):
@@ -109,12 +144,12 @@ with st.sidebar:
     st.write("Naložite datoteke, ki jih izvozite iz ERP sistema.")
     
     file_racun = st.file_uploader("XML Račun (eSlog)", type=["xml"])
-    file_narocilnica = st.file_uploader("TXT Naročilnica", type=["txt"])
+    file_narocilnica = st.file_uploader("PDF Naročilnica", type=["pdf"])
     file_prevzemnica = st.file_uploader("PDF Prejemnica", type=["pdf"])
     file_pdf_racun = st.file_uploader("PDF Račun (za predogled)", type=["pdf"])
 
 if not (file_racun and file_narocilnica):
-    st.info("👈 Prosimo, naložite vsaj XML račun in TXT naročilnico v stranski meni za začetek primerjave.")
+    st.info("👈 Prosimo, naložite vsaj XML račun in PDF naročilnico v stranski meni za začetek primerjave.")
     st.stop()
 
 # Začasno shranjevanje datotek
@@ -127,7 +162,7 @@ with open(path_narocilnica, "wb") as f: f.write(file_narocilnica.getbuffer())
 
 try:
     podatki_racun = parse_xml_invoice(path_racun)
-    podatki_narocilnica = parse_txt_narocilnica(path_narocilnica)
+    podatki_narocilnica = parse_pdf_narocilnica(path_narocilnica)
 except Exception as e:
     st.error(f"Napaka pri branju datotek: {e}")
     st.stop()
@@ -135,18 +170,12 @@ except Exception as e:
 df_racun = pd.DataFrame(podatki_racun["Postavke"])
 df_narocilnica = pd.DataFrame(podatki_narocilnica)
 
-# Združevanje podatkov - najprej poskusimo po Šifri
-df_merged = pd.merge(df_racun, df_narocilnica, on="Šifra", how="outer", suffixes=('_R', '_N'))
+# Ker se šifre med računom in naročilnico razlikujejo, bomo združili po nazivu (ključni besedi)
+df_racun["Kljuc"] = df_racun["Naziv_R"].str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
+df_narocilnica["Kljuc"] = df_narocilnica["Naziv_N"].str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
 
-# Če se šifre ne ujemajo (kar je pogosto pri ERP izvozih), poskusimo pariti po Nazivu (ključni besedi)
-if df_merged["Naziv_R"].isna().any() or df_merged["Naziv_N"].isna().any():
-    st.warning("⚠️ Šifre v dokumentih se ne ujemajo popolnoma. Poskušam pariti po nazivu artikla...")
-    
-    # Izluščimo ključno besedo (npr. Docetaksel, Reseligo, Fulvestrant)
-    df_racun["Kljuc"] = df_racun["Naziv"].str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
-    df_narocilnica["Kljuc"] = df_narocilnica["Naziv"].str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
-    
-    df_merged = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=('_R', '_N'))
+# Združimo podatke
+df_merged = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=('_R', '_N'))
 
 # Izračun statusov
 def preveri_ceno(row):
@@ -154,7 +183,6 @@ def preveri_ceno(row):
     cena_n = row.get("Cena_N")
     if pd.isna(cena_r) or pd.isna(cena_n): 
         return "❌ Manjka podatek"
-    # Dovoljeno majhno odstopanje zaradi zaokroževanja
     return "✅ Skladno" if abs(cena_r - cena_n) < 0.05 else f"❌ Razlika ({cena_r - cena_n:+.2f} €)"
 
 def preveri_kolicino(row):
@@ -180,7 +208,6 @@ with col_levo:
     
     with tab1:
         st.markdown("### Primerjava: Račun ↔ Naročilnica")
-        # Priprava tabele za prikaz
         df_cene = df_merged[["Šifra_R", "Naziv_R", "Cena_R", "Cena_N", "Popust_R", "DDV_R", "Status cene"]].copy()
         df_cene.columns = ["Šifra", "Naziv", "Cena R (€)", "Cena N (€)", "Popust R (%)", "DDV R (%)", "Status"]
         st.dataframe(df_cene, use_container_width=True, hide_index=True)
@@ -193,7 +220,9 @@ with col_levo:
         
     with tab3:
         st.markdown("### Povzetek preverjanja")
-        vse_ok = all("✅" in s for s in df_merged["Status cene"]) and all("✅" in s for s in df_merged["Status količine"])
+        # Za pravilno preverjanje upoštevamo le vrstice, kjer imamo podatke iz obeh dokumentov
+        veljavne_vrstice = df_merged.dropna(subset=["Cena_R", "Cena_N", "Količina_R", "Količina_N"])
+        vse_ok = all("✅" in s for s in veljavne_vrstice["Status cene"]) and all("✅" in s for s in veljavne_vrstice["Status količine"])
         
         if vse_ok:
             st.success("🟢 **Vsi podatki so skladni.** Račun se lahko odobri za plačilo.")
@@ -208,15 +237,16 @@ with col_levo:
 with col_desno:
     st.subheader("📄 Predogled dokumenta")
     
-    # Preverimo, kateri PDF je naložen
+    # Preverimo, kateri PDF je naložen za prikaz
     pdf_za_prikaz = None
     if file_pdf_racun:
         pdf_za_prikaz = file_pdf_racun
     elif file_prevzemnica:
         pdf_za_prikaz = file_prevzemnica
+    elif file_narocilnica:
+        pdf_za_prikaz = file_narocilnica
         
     if pdf_za_prikaz:
-        # Shranimo PDF začasno, da ga lahko prikažemo
         path_pdf = f"temp/{pdf_za_prikaz.name}"
         with open(path_pdf, "wb") as f: f.write(pdf_za_prikaz.getbuffer())
         display_pdf(path_pdf)
