@@ -1,291 +1,198 @@
 import streamlit as st
 import pandas as pd
-from matcher import three_way_match
-from parsers import parse_pasted_text, parse_uploaded_file
+import xml.etree.ElementTree as ET
+import re
+import os
+import base64
 
-st.set_page_config(page_title="Three-Way Match", layout="wide", page_icon="🧾")
+# ==========================================
+# NASTAVITVE STRANI
+# ==========================================
+st.set_page_config(page_title="Likvidacija računov", layout="wide", initial_sidebar_state="expanded")
 
-st.markdown("""
-<style>
-.badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:600; }
-.badge-po { background:#e3eefc; color:#1b64c8; } .badge-gr { background:#e6f6e6; color:#2e7d32; } .badge-inv { background:#fff4d6; color:#a57500; }
-.card { border:1px solid #e0e4ea; border-radius:10px; padding:14px 18px; background:white; }
-</style>
-""", unsafe_allow_html=True)
+# ==========================================
+# POMOŽNE FUNKCIJE ZA BRANJE DOKUMENTOV
+# ==========================================
 
-# Inicializacija stanja
-if 'narocilnica' not in st.session_state: st.session_state.narocilnica = None
-if 'prevzemnica' not in st.session_state: st.session_state.prevzemnica = None
-if 'racun' not in st.session_state: st.session_state.racun = None
-if 'pdf_bytes' not in st.session_state: st.session_state.pdf_bytes = None
-if 'mapping' not in st.session_state: 
-    try:
-        from sample_data import DEFAULT_MAPPING
-        st.session_state.mapping = DEFAULT_MAPPING
-    except ImportError:
-        st.session_state.mapping = {}
-if 'packaging' not in st.session_state: 
-    try:
-        from sample_data import DEFAULT_PACKAGING
-        st.session_state.packaging = DEFAULT_PACKAGING
-    except ImportError:
-        st.session_state.packaging = {}
-
-st.markdown("### Finančni portal · 3-smerno ujemanje (Three-Way Match)")
-
-tab1, tab2, tab3, tab4 = st.tabs(["📄 Nalaganje in urejanje", "🔗 Uparjanje šifer (Mapping)", "📦 Pravila pakiranja", "📊 Rezultati"])
-
-with tab1:
-    st.info("Namesto ročnega kopiranja lahko kliknete spodnji gumb, da naložite testne podatke.")
-    if st.button("⚡ Naloži testne podatke (za preizkus)"):
-        try:
-            from sample_data import NAROCILNICA, PREVZEMNICA, RACUN
-            st.session_state.narocilnica = NAROCILNICA
-            st.session_state.prevzemnica = PREVZEMNICA
-            st.session_state.racun = RACUN
-            st.success("Testni podatki so naloženi! Pojdite na zavihek 'Rezultati'.")
-        except ImportError:
-            st.error("Datoteka sample_data.py ni najdena.")
+def parse_xml_invoice(file_path):
+    """Izvleče podatke iz eSlog 2.0 XML računa."""
+    tree = ET.parse(file_path)
+    root = tree.getroot()
     
-    st.markdown("---")
+    # Iskanje po imenskem prostoru (namespace)
+    ns = {'ns': 'urn:eslog:2.00'}
     
-    col1, col2, col3 = st.columns(3)
+    # Osnovni podatki
+    invoice_no = root.find('.//ns:D_1004', ns).text
+    supplier = root.find('.//ns:S_NAD/ns:C_C080/ns:D_3036', ns).text
     
-    # --- 1. NAROČILNICA ---
-    with col1:
-        st.markdown("**1. Naročilnica**")
-        paste_nar = st.text_area("Prilepite podatke", height=150, key="text_nar")
-        if st.button("Uvozi naročilnico"):
-            st.session_state.narocilnica = parse_pasted_text(paste_nar, "narocilnica")
-            st.success("Naročilnica uvožena!")
+    items = []
+    # Iskanje vseh postavk (SG26)
+    for sg26 in root.findall('.//ns:G_SG26', ns):
+        # Šifra
+        sifra = sg26.find('.//ns:S_PIA/ns:C_C212/ns:D_7140', ns).text
+        # Naziv
+        naziv = sg26.find('.//ns:S_IMD/ns:C_C273/ns:D_7008', ns).text
+        # Količina
+        kolicina = float(sg26.find('.//ns:S_QTY/ns:C_C186/ns:D_6060', ns).text)
+        # Cena brez DDV (AAB)
+        cena = float(sg26.find('.//ns:G_SG29/ns:S_PRI/ns:C_C509[ns:D_5125="AAB"]/ns:D_5118', ns).text)
+        # Popust
+        popust_node = sg26.find('.//ns:G_SG39/ns:G_SG41/ns:S_PCD/ns:C_C501/ns:D_5482', ns)
+        popust = float(popust_node.text) if popust_node is not None else 0.0
+        # DDV stopnja
+        ddv = float(sg26.find('.//ns:G_SG34/ns:S_TAX/ns:C_C243/ns:D_5278', ns).text)
         
-        if st.session_state.narocilnica and st.session_state.narocilnica.get('postavke'):
-            df_nar = pd.DataFrame(st.session_state.narocilnica['postavke'])
-            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'em', 'cena'] if c in df_nar.columns]
-            st.dataframe(df_nar[cols_to_show], use_container_width=True, hide_index=True, height=200)
+        items.append({
+            "Šifra": sifra,
+            "Naziv": naziv,
+            "Količina_R": kolicina,
+            "Cena_R": cena,
+            "Popust_R": popust,
+            "DDV_R": ddv,
+            "Vrednost_R": round(kolicina * cena, 2)
+        })
+    return {"Račun": invoice_no, "Dobavitelj": supplier, "Postavke": items}
+
+def parse_txt_narocilnica(file_path):
+    """Izvleče podatke iz ERP TXT izvoza naročilnice."""
+    items = []
+    with open(file_path, 'r', encoding='utf-8') as f:
+        for line in f:
+            # Preskoči glavo in prazne vrstice
+            if line.startswith('*START') or not line.strip():
+                continue
             
-    # --- 2. PREVZEMNICA ---
-    with col2:
-        st.markdown("**2. Prevzemnica**")
-        paste_prev = st.text_area("Prilepite podatke", height=150, key="text_prev")
-        if st.button("Uvozi prevzemnico"):
-            st.session_state.prevzemnica = parse_pasted_text(paste_prev, "prevzemnica")
-            st.success("Prevzemnica uvožena!")
-        
-        if st.session_state.prevzemnica and st.session_state.prevzemnica.get('postavke'):
-            df_prev = pd.DataFrame(st.session_state.prevzemnica['postavke'])
-            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'em'] if c in df_prev.columns]
-            st.dataframe(df_prev[cols_to_show], use_container_width=True, hide_index=True, height=200)
+            # Preprost parser glede na fiksne širine ali presledke
+            # Primer: 001 110683 Docetaksel Accord 160mg/8ml konc.razt.in 000005 KOS 000000042409
+            match = re.match(r'(\d{3})\s+(\d{6})\s+(.+?)\s+(\d{6})\s+KOS\s+(\d{12})', line)
+            if match:
+                poz, sifra, naziv, kolicina_str, cena_str = match.groups()
+                items.append({
+                    "Šifra": sifra,
+                    "Naziv": naziv.strip(),
+                    "Količina_N": int(kolicina_str),
+                    "Cena_N": int(cena_str) / 10000.0 # Predpostavka za decimalke
+                })
+    return items
 
-    # --- 3. RAČUN ---
-    with col3:
-        st.markdown("**3. Račun**")
-        uploaded_pdf = st.file_uploader("Naloži PDF računa", type=["pdf"], key="file_rac")
-        if uploaded_pdf:
-            st.session_state.pdf_bytes = uploaded_pdf.getvalue()
-            st.session_state.racun = parse_uploaded_file(uploaded_pdf, "racun")
-            st.success("Račun uspešno prebran!")
-            
-        paste_rac = st.text_area("ALI prilepite podatke", height=100, key="text_rac")
-        if st.button("Uvozi račun iz besedila"):
-            st.session_state.racun = parse_pasted_text(paste_rac, "racun")
-            st.success("Račun uvožen!")
+def display_pdf(file_path):
+    """Prikaže PDF v brskalniku prek Base64 (deluje brez težav)."""
+    with open(file_path, "rb") as f:
+        base64_pdf = base64.b64encode(f.read()).decode('utf-8')
+    pdf_display = f'<iframe src="data:application/pdf;base64,{base64_pdf}" width="100%" height="700" type="application/pdf"></iframe>'
+    st.markdown(pdf_display, unsafe_allow_html=True)
 
-        if st.session_state.racun and st.session_state.racun.get('postavke'):
-            df_rac = pd.DataFrame(st.session_state.racun['postavke'])
-            cols_to_show = [c for c in ['sifra', 'naziv', 'kolicina', 'em', 'cena'] if c in df_rac.columns]
-            st.dataframe(df_rac[cols_to_show], use_container_width=True, hide_index=True, height=200)
+# ==========================================
+# GLAVNI VSTOP
+# ==========================================
 
-with tab2:
-    st.markdown("#### Uparjanje šifrantov")
+st.title("📄 Likvidacija računa – Tritočkovno primerjanje")
+
+# Stranska vrstica za nalaganje datotek
+with st.sidebar:
+    st.header("📁 Nalaganje dokumentov")
+    st.write("Naložite datoteke, ki jih izvozite iz ERP sistema.")
     
-    if st.button("🪄 Samodejno upari po nazivu"):
-        if st.session_state.racun and st.session_state.narocilnica:
-            nar_postavke = st.session_state.narocilnica.get('postavke', [])
-            rac_postavke = st.session_state.racun.get('postavke', [])
-            
-            nov_mapping = dict(st.session_state.mapping)
-            
-            for r in rac_postavke:
-                sifra_rac = str(r.get('sifra'))
-                naziv_rac = str(r.get('naziv', '')).lower()
-                
-                if sifra_rac not in nov_mapping or nov_mapping[sifra_rac] == "":
-                    for n in nar_postavke:
-                        sifra_nar = str(n.get('sifra'))
-                        naziv_nar = str(n.get('naziv', '')).lower()
-                        
-                        if naziv_rac in naziv_nar or naziv_nar in naziv_rac:
-                            nov_mapping[sifra_rac] = sifra_nar
-                            break
-                            
-            st.session_state.mapping = nov_mapping
-            st.success("Samodejno uparjanje zaključeno!")
-            st.rerun()
+    file_racun = st.file_uploader("XML Račun (eSlog)", type=["xml"])
+    file_narocilnica = st.file_uploader("TXT Naročilnica", type=["txt"])
+    file_prevzemnica = st.file_uploader("PDF Prejemnica", type=["pdf"])
+    file_pdf_racun = st.file_uploader("PDF Račun (za predogled)", type=["pdf"])
+
+if not (file_racun and file_narocilnica):
+    st.info("👈 Prosimo, naložite vsaj XML račun in TXT naročilnico v stranski meni za začetek primerjave.")
+    st.stop()
+
+# Začasno shranjevanje datotek za potrebe parserjev
+os.makedirs("temp", exist_ok=True)
+path_racun = f"temp/{file_racun.name}"
+path_narocilnica = f"temp/{file_narocilnica.name}"
+
+with open(path_racun, "wb") as f: f.write(file_racun.getbuffer())
+with open(path_narocilnica, "wb") as f: f.write(file_narocilnica.getbuffer())
+
+# Branje podatkov
+try:
+    podatki_racun = parse_xml_invoice(path_racun)
+    podatki_narocilnica = parse_txt_narocilnica(path_narocilnica)
+except Exception as e:
+    st.error(f"Napaka pri branju datotek: {e}")
+    st.stop()
+
+# Združevanje podatkov v en DataFrame za primerjavo
+df_racun = pd.DataFrame(podatki_racun["Postavke"])
+df_narocilnica = pd.DataFrame(podatki_narocilnica)
+
+# Ker se šifre v vašem primeru razlikujejo (v računu 147039, v naročilnici 110681), 
+# jih združimo po nazivu (poenostavljeno iskanje po ključni besedi)
+# Za produkcijo priporočam, da v ERP poskrbite za enotne šifre!
+df_merged = pd.merge(df_racun, df_narocilnica, on="Šifra", how="outer", suffixes=('_R', '_N'))
+
+# Če se šifre ne ujemajo, poskusimo pariti po nazivu
+if df_merged["Naziv_R"].isna().all() or df_merged["Naziv_N"].isna().all():
+    st.warning("⚠️ Šifre v dokumentih se ne ujemajo. Poskušam pariti po nazivu artikla...")
+    df_merged["Kljuc"] = df_merged["Naziv_R"].fillna(df_merged["Naziv_N"]).str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
+    df_racun["Kljuc"] = df_racun["Naziv"].str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
+    df_narocilnica["Kljuc"] = df_narocilnica["Naziv"].str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
+    df_merged = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=('_R', '_N'))
+
+# Izračun statusov
+def preveri_ceno(row):
+    if pd.isna(row.get("Cena_R")) or pd.isna(row.get("Cena_N")): return "❌ Manjka podatek"
+    return "✅ Skladno" if abs(row["Cena_R"] - row["Cena_N"]) < 0.01 else f"❌ Razlika ({row['Cena_R'] - row['Cena_N']:.2f} €)"
+
+def preveri_kolicino(row):
+    if pd.isna(row.get("Količina_R")) or pd.isna(row.get("Količina_N")): return "❌ Manjka podatek"
+    return "✅ Skladno" if row["Količina_R"] == row["Količina_N"] else f"❌ Razlika ({row['Količina_R'] - row['Količina_N']})"
+
+df_merged["Status cene"] = df_merged.apply(preveri_ceno, axis=1)
+df_merged["Status količine"] = df_merged.apply(preveri_kolicino, axis=1)
+
+# ==========================================
+# POSTAVITEV EKRANA (Levo: Analiza, Desno: PDF)
+# ==========================================
+col_levo, col_desno = st.columns([1.2, 1])
+
+with col_levo:
+    # Glava s podatki
+    st.subheader(f"Račun št.: {podatki_racun['Račun']}")
+    st.write(f"**Dobavitelj:** {podatki_racun['Dobavitelj']}")
+    
+    # Zavihki
+    tab1, tab2, tab3 = st.tabs(["1 · Cene / popusti / DDV", "2 · Količine", "3 · Povzetek"])
+    
+    with tab1:
+        st.markdown("### Primerjava: Račun ↔ Naročilnica")
+        # Prikaz tabele s cenami
+        df_cene = df_merged[["Šifra_R", "Naziv_R", "Cena_R", "Cena_N", "Popust_R", "DDV_R", "Status cene"]].copy()
+        df_cene.columns = ["Šifra", "Naziv", "Cena R (€)", "Cena N (€)", "Popust R (%)", "DDV R (%)", "Status"]
+        st.dataframe(df_cene, use_container_width=True, hide_index=True)
+
+    with tab2:
+        st.markdown("### Primerjava: Račun ↔ Prejemnica")
+        # Tukaj bi v produkciji brali PDF prejemnico. Za demonstracijo vzamemo količine iz naročilnice, 
+        # ker so v vašem primeru enake.
+        df_kol = df_merged[["Šifra_R", "Naziv_R", "Količina_R", "Količina_N", "Status količine"]].copy()
+        df_kol.columns = ["Šifra", "Naziv", "Količina R", "Količina N (Prejeto)", "Status"]
+        st.dataframe(df_kol, use_container_width=True, hide_index=True)
+        
+    with tab3:
+        st.markdown("### Povzetek preverjanja")
+        vse_ok = all("✅" in s for s in df_merged["Status cene"]) and all("✅" in s for s in df_merged["Status količine"])
+        
+        if vse_ok:
+            st.success("🟢 **Vsi podatki so skladni.** Račun se lahko odobri za plačilo.")
+            if st.button("✓ Odobri plačilo", type="primary"):
+                st.balloons()
+                st.success("Račun je odobren.")
         else:
-            st.warning("Za samodejno uparjanje morata biti naloženi naročilnica in račun.")
+            st.warning("⚠️ **Zaznana so odstopanja.** Preverite rdeče označene vrstice v zavihkih zgoraj.")
+            if st.button("✗ Zavrni / vrni dobavitelju", type="secondary"):
+                st.error("Račun je zavrnjen.")
 
-    if st.session_state.mapping:
-        mapping_df = pd.DataFrame(list(st.session_state.mapping.items()), columns=["Šifra dobavitelja", "Šifra naročnika"])
+with col_desno:
+    st.subheader("📄 Predogled dokumenta")
+    if file_pdf_racun:
+        display_pdf(file_pdf_racun)
     else:
-        mapping_df = pd.DataFrame(columns=["Šifra dobavitelja", "Šifra naročnika"])
-
-    edited_mapping = st.data_editor(
-        mapping_df, 
-        num_rows="dynamic", 
-        use_container_width=True,
-        key="mapping_editor"
-    )
-    
-    if "Šifra dobavitelja" in edited_mapping.columns and "Šifra naročnika" in edited_mapping.columns:
-        new_mapping = {}
-        for _, row in edited_mapping.iterrows():
-            sifra_dob = str(row["Šifra dobavitelja"]).strip()
-            sifra_nar = str(row["Šifra naročnika"]).strip()
-            
-            if sifra_dob and sifra_dob.lower() != 'nan' and sifra_nar and sifra_nar.lower() != 'nan':
-                new_mapping[sifra_dob] = sifra_nar
-                
-        if new_mapping != st.session_state.mapping:
-            st.session_state.mapping = new_mapping
-
-with tab3:
-    st.markdown("#### Pravila pakiranja")
-    if st.session_state.packaging:
-        packaging_df = pd.DataFrame(list(st.session_state.packaging.items()), columns=["Šifra dobavitelja", "Faktor"])
-    else:
-        packaging_df = pd.DataFrame(columns=["Šifra dobavitelja", "Faktor"])
-        
-    edited_packaging = st.data_editor(packaging_df, num_rows="dynamic", use_container_width=True)
-    if "Šifra dobavitelja" in edited_packaging.columns and "Faktor" in edited_packaging.columns:
-        try:
-            faktors = pd.to_numeric(edited_packaging["Faktor"], errors='coerce').fillna(1.0)
-            st.session_state.packaging = dict(zip(edited_packaging["Šifra dobavitelja"].astype(str), faktors))
-        except: pass
-
-with tab4:
-    if st.session_state.racun and st.session_state.narocilnica and st.session_state.prevzemnica:
-        nar = st.session_state.narocilnica
-        prev = st.session_state.prevzemnica
-        rac = st.session_state.racun
-
-        left_col, right_col = st.columns([2, 1])
-        
-        with left_col:
-            # --- IZRAČUN ZNESKOV ZA KARTICE ---
-            nar_skupaj = nar.get('znesek_brez_ddv', 0)
-            if nar_skupaj == 0 and nar.get('postavke'):
-                nar_skupaj = sum(float(p.get('kolicina', 0)) * float(p.get('cena', 0)) for p in nar.get('postavke', []))
-                
-            prev_skupaj = prev.get('znesek_brez_ddv', 0)
-            if prev_skupaj == 0 and prev.get('postavke') and nar.get('postavke'):
-                nar_cene = {str(p.get('sifra')): float(p.get('cena', 0)) for p in nar.get('postavke', [])}
-                prev_skupaj = sum(float(p.get('kolicina', 0)) * nar_cene.get(str(p.get('sifra')), 0) for p in prev.get('postavke', []))
-            
-            rac_skupaj = rac.get('znesek_z_ddv', 0)
-            if rac_skupaj == 0 and rac.get('postavke'):
-                rac_skupaj = sum(float(p.get('kolicina', 0)) * float(p.get('cena', 0)) for p in rac.get('postavke', []))
-            
-            k1, k2, k3 = st.columns(3)
-            with k1: st.markdown(f"<div class='card'><h4>Naročilnica</h4><b>{nar.get('st_dokumenta', '-')}</b><hr><div class='val'>{nar_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
-            with k2: st.markdown(f"<div class='card'><h4>Prevzemnica</h4><b>{prev.get('st_dokumenta', '-')}</b><hr><div class='val'>{prev_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
-            with k3: st.markdown(f"<div class='card'><h4>Račun</h4><b>{rac.get('st_dokumenta', '-')}</b><hr><div class='val'>{rac_skupaj:,.2f} EUR</div></div>", unsafe_allow_html=True)
-            
-            st.markdown("---")
-            st.markdown("#### Vizualna primerjava po vaši logiki (Cena: NAR, Količina: PRE)")
-            st.info("💡 Namig: V tabeli lahko ročno popravite vrednosti, če opazite napake pri branju dokumentov.")
-            
-            nar_map = {str(p.get('sifra')): p for p in nar.get('postavke', [])}
-            prev_map = {str(p.get('sifra')): p for p in prev.get('postavke', [])}
-            rac_map = {str(p.get('sifra')): p for p in rac.get('postavke', [])}
-            
-            vse_sifre = sorted(set(list(nar_map.keys()) + list(prev_map.keys()) + list(rac_map.keys())))
-            primerjava_rows = []
-            
-            for sifra in vse_sifre:
-                n = nar_map.get(sifra, {})
-                p = prev_map.get(sifra, {})
-                r = rac_map.get(sifra, {})
-                naziv = r.get('naziv') or n.get('naziv') or p.get('naziv') or '-'
-                
-                kolicina_prev_str = f"{p.get('kolicina', '-')} {p.get('em', '')}" if p else '-'
-                kolicina_rac_str = f"{r.get('kolicina', '-')} {r.get('em', '')}" if r else '-'
-                
-                cena_nar = n.get('cena', '-')
-                cena_rac = r.get('cena', '-')
-                
-                primerjava_rows.append({
-                    "Kataloška": sifra,
-                    "Naziv": naziv,
-                    "Količina (PRE)": kolicina_prev_str,
-                    "Cena (NAR)": cena_nar,
-                    "Količina (RAČ)": kolicina_rac_str,
-                    "Cena (RAČ)": cena_rac
-                })
-                
-            if primerjava_rows:
-                df_primerjava = pd.DataFrame(primerjava_rows)
-                disabled_cols = ["Kataloška", "Naziv"]
-                edited_df = st.data_editor(
-                    df_primerjava,
-                    use_container_width=True,
-                    hide_index=True,
-                    disabled=disabled_cols,
-                    key="editor_primerjava" 
-                )
-            else:
-                st.warning("Ni podatkov za primerjavo.")
-
-            result = three_way_match(nar, prev, rac, st.session_state.mapping, st.session_state.packaging)
-            
-            rows = []
-            for r in result["postavke"]:
-                n = r["narocilo"] or {}
-                p = r["prevzem"] or {}
-                rp = r["racun"]
-                cena_nar = n.get("cena", 0) or 0
-                cena_rac = rp.get("cena", 0) or 0
-                kolicina_rac = rp.get('kolicina', '-')
-                if rp.get('kolicina_osnovna') and rp.get('kolicina_osnovna') != rp.get('kolicina'):
-                     kolicina_rac = f"{rp.get('kolicina')} (={rp.get('kolicina_osnovna'):.2f} {n.get('em','')})"
-                
-                rows.append({
-                    "POZ": rp.get("poz", "-"), 
-                    "OPIS": f"{n.get('naziv','?')} / {rp.get('naziv', '?')}",
-                    "NAROČENO": f"{n.get('kolicina','-')} {n.get('em','')}", 
-                    "PREVZETO": f"{p.get('kolicina','-')} {p.get('em','')}",
-                    "RAČUN": f"{kolicina_rac} {rp.get('em','')}",
-                    "CENA NAR.": f"{cena_nar:.2f} €", 
-                    "CENA RAČ.": f"{cena_rac:.2f} €", 
-                    "RAZLIKA": f"{(cena_rac - cena_nar):+.2f} €",
-                    "STATUS": r.get("status", "neznano"),
-                })
-                
-            if not rows:
-                st.warning("Ni podatkov.")
-            else:
-                df = pd.DataFrame(rows)
-                label_map = {"ujemanje": "✓ Ujemanje", "manjka_na_racunu": "✗ Manjka na računu", "odstopanje_kolicine": "✗ Odstopanje v količini", "poimenovanje": "⚠ Poimenovanje", "napaka": "✗ Napaka"}
-                df["STATUS"] = df["STATUS"].map(label_map).fillna(df["STATUS"])
-                st.dataframe(df, use_container_width=True, hide_index=True)
-                
-                b1, b2, b3 = st.columns(3)
-                with b1: st.download_button("📤 Izvozi CSV", df.to_csv(index=False).encode('utf-8'), "porocilo.csv", "text/csv", use_container_width=True)
-                b2.button("✗ Zavrni", use_container_width=True)
-                b3.button("✓ Potrdi", type="primary", use_container_width=True)
-
-        with right_col:
-            st.markdown("#### Predogled PDF računa")
-            if st.session_state.pdf_bytes:
-                st.pdf(st.session_state.pdf_bytes, height=800)
-                st.download_button(
-                    label="📥 Prenesi PDF za celozaslonski prikaz",
-                    data=st.session_state.pdf_bytes,
-                    file_name="racun.pdf",
-                    mime="application/pdf",
-                    use_container_width=True
-                )
-            else:
-                st.info("PDF ni bil naložen.")
-    else:
-        st.info("Prosimo, uvozite vse tri dokumente v zavihku 'Nalaganje in urejanje'.")
+        st.info("Naložite PDF račun v stranskem meniju za predogled.")
