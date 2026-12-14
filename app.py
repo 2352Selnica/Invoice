@@ -12,8 +12,23 @@ import pdfplumber
 st.set_page_config(page_title="Likvidacija računov", layout="wide", initial_sidebar_state="expanded")
 
 # ==========================================
-# POMOŽNE FUNKCIJE ZA BRANJE DOKUMENTOV
+# POMOŽNE FUNKCIJE
 # ==========================================
+
+def izloci_kljuc(naziv):
+    """Iz naziva izlušči enoličen ključ za parjenje (tip + jakost)."""
+    if not naziv:
+        return ""
+    s = naziv.lower()
+    if "docetaksel" in s:
+        # Poiščemo mg (npr. 20 mg, 80 mg, 160 mg)
+        m = re.search(r'(\d+)\s*mg', s)
+        return f"docetaksel_{m.group(1)}" if m else "docetaksel"
+    if "reseligo" in s:
+        return "reseligo_3.6"
+    if "fulvestrant" in s:
+        return "fulvestrant_250"
+    return s.split()[0] if s.split() else ""
 
 def parse_xml_invoice(file_path):
     """Izvleče podatke iz eSlog 2.0 XML računa."""
@@ -35,6 +50,14 @@ def parse_xml_invoice(file_path):
     supplier_node = root.find('.//ns:S_NAD/ns:C_C080/ns:D_3036', ns)
     supplier = supplier_node.text if supplier_node is not None else "Neznan"
     
+    order_ref = ""
+    for rff in root.findall('.//ns:G_SG1/ns:S_RFF/ns:C_C506', ns):
+        d1153 = rff.find('ns:D_1153', ns)
+        if d1153 is not None and d1153.text == 'ON':
+            d1154 = rff.find('ns:D_1154', ns)
+            if d1154 is not None:
+                order_ref = d1154.text
+
     items = []
     for sg26 in root.findall('.//ns:G_SG26', ns):
         sifra_node = sg26.find('.//ns:S_PIA/ns:C_C212/ns:D_7140', ns)
@@ -56,70 +79,78 @@ def parse_xml_invoice(file_path):
         ddv = float(ddv_node.text) if ddv_node is not None else 0.0
         
         items.append({
-            "Šifra_R": sifra,
-            "Naziv_R": naziv,
+            "Šifra": sifra,
+            "Naziv": naziv,
             "Količina_R": kolicina,
             "Cena_R": cena,
             "Popust_R": popust,
             "DDV_R": ddv,
-            "Vrednost_R": round(kolicina * cena, 2)
+            "Kljuc": izloci_kljuc(naziv)
         })
-    return {"Račun": invoice_no, "Dobavitelj": supplier, "Postavke": items}
+    return {"Račun": invoice_no, "Dobavitelj": supplier, "Naročilo": order_ref, "Postavke": items}
 
 def parse_pdf_narocilnica(file_path):
     """Izvleče podatke iz PDF naročilnice s pomočjo pdfplumber."""
     items = []
     with pdfplumber.open(file_path) as pdf:
-        for page in pdf.pages:
-            text = page.extract_text()
-            if not text:
+        polno_besedilo = "\n".join(page.extract_text() or "" for page in pdf.pages)
+
+    # Poiščemo naročilo št.
+    narocilo_st = ""
+    m = re.search(r'NAROČILO\s+št\.?\s*:\s*([A-Z0-9\-/]+)', polno_besedilo)
+    if m:
+        narocilo_st = m.group(1)
+
+    # Poiščemo vrstice, ki vsebujejo KOS in 6-mestno šifro (ident)
+    for line in polno_besedilo.split('\n'):
+        if "KOS" not in line:
+            continue
+        # Vrstica mora vsebovati 6-mestni ident (npr. 113755, 110587, 110683 ...)
+        m_id = re.search(r'\b(\d{6})\b', line)
+        if not m_id:
+            continue
+        sifra = m_id.group(1)
+
+        # Količina pred KOS (npr. 12,000 ali 5,000 ali 15,000)
+        m_kol = re.search(r'([\d\.,]+)\s+KOS', line)
+        if not m_kol:
+            continue
+        kolicina = float(m_kol.group(1).replace(',', '.'))
+
+        # Cena: v PDF-ju so za KOS tri številke: cena brez DDV, vrednost brez DDV, popust %, DDV %
+        # Vzamemo prvo številko za KOS, ki ni količina in ni 9,5 (DDV)
+        po_kos = line.split("KOS", 1)[1]
+        stevilke = re.findall(r'(\d+(?:[\.,]\d+)?)', po_kos)
+        cena = 0.0
+        for num in stevilke:
+            val = float(num.replace(',', '.'))
+            if abs(val - 9.5) < 0.01:
                 continue
-            
-            # Združimo vrstice, da dobimo celotne stavke (prelomi vrstic v PDF-ju)
-            lines = text.split('\n')
-            
-            for line in lines:
-                if "KOS" in line and re.search(r'\d{3,6}', line):
-                    # Poiščemo šifro
-                    sifra_match = re.search(r'\b(\d{6})\b', line)
-                    if not sifra_match:
-                        continue
-                    sifra = sifra_match.group(1)
-                    
-                    # Poiščemo količino pred KOS
-                    kolicina_match = re.search(r'(\d+[\.,]\d{3})\s+KOS', line)
-                    if not kolicina_match:
-                        kolicina_match = re.search(r'(\d+)\s+KOS', line)
-                    if not kolicina_match:
-                        continue
-                    kolicina = float(kolicina_match.group(1).replace(',', '.'))
-                    
-                    # Poiščemo ceno (prvo število po KOS, ki ni DDV)
-                    cene_matches = re.findall(r'(\d+[\.,]\d{2,4})', line)
-                    cena = 0.0
-                    for c in cene_matches:
-                        val = float(c.replace(',', '.'))
-                        if val != 9.5 and val != kolicina and val > 1.0:
-                            cena = val
-                            break
-                    
-                    # Poiščemo naziv (med šifro in dobaviteljem)
-                    naziv_match = re.search(r'\d{6}\s+(.*?)\s+(APTA|Accord|Zentiva)', line)
-                    naziv = naziv_match.group(1).strip() if naziv_match else "Neznan artikel"
-                    
-                    items.append({
-                        "Šifra_N": sifra,
-                        "Naziv_N": naziv,
-                        "Količina_N": kolicina,
-                        "Cena_N": cena
-                    })
-    return items
+            if val > 0:
+                cena = val
+                break
+
+        # Naziv: izluščimo iz vrstice (pred šifro ali med)
+        # Za ključ uporabimo celotno vrstico pred KOS
+        pred_kos = line.split("KOS", 1)[0]
+        naziv_raw = re.sub(r'^\s*\d+\s+', '', pred_kos)
+        naziv_raw = re.sub(r'\b' + re.escape(sifra) + r'\b', '', naziv_raw)
+        naziv_raw = re.sub(r'\s+[A-ZČŠŽ][A-ZČŠŽ\s]+$', '', naziv_raw).strip()
+
+        items.append({
+            "Šifra_N": sifra,
+            "Naziv_N": naziv_raw,
+            "Količina_N": kolicina,
+            "Cena_N": cena,
+            "Kljuc": izloci_kljuc(naziv_raw)
+        })
+    return {"Naročilo": narocilo_st, "Postavke": items}
 
 def display_pdf(file_path):
     """Prikaže PDF v brskalniku prek Base64."""
     with open(file_path, "rb") as f:
         base64_pdf = base64.b64encode(f.read()).decode('utf-8')
-    pdf_display = f'<iframe src="data:application/pdf;base64,{base64_pdf}" width="100%" height="700" type="application/pdf"></iframe>'
+    pdf_display = f'<iframe src="data:application/pdf;base64,{base64_pdf}" width="100%" height="750" type="application/pdf"></iframe>'
     st.markdown(pdf_display, unsafe_allow_html=True)
 
 # ==========================================
@@ -141,13 +172,14 @@ if not (file_racun and file_narocilnica):
     st.info("👈 Prosimo, naložite vsaj XML račun in PDF naročilnico v stranski meni za začetek primerjave.")
     st.stop()
 
-# Začasno shranjevanje datotek
 os.makedirs("temp", exist_ok=True)
 path_racun = f"temp/{file_racun.name}"
 path_narocilnica = f"temp/{file_narocilnica.name}"
 
-with open(path_racun, "wb") as f: f.write(file_racun.getbuffer())
-with open(path_narocilnica, "wb") as f: f.write(file_narocilnica.getbuffer())
+with open(path_racun, "wb") as f:
+    f.write(file_racun.getbuffer())
+with open(path_narocilnica, "wb") as f:
+    f.write(file_narocilnica.getbuffer())
 
 try:
     podatki_racun = parse_xml_invoice(path_racun)
@@ -156,38 +188,46 @@ except Exception as e:
     st.error(f"Napaka pri branju datotek: {e}")
     st.stop()
 
-# Ustvarimo DataFrame-a
 df_racun = pd.DataFrame(podatki_racun["Postavke"])
-df_narocilnica = pd.DataFrame(podatki_narocilnica)
+df_narocilnica = pd.DataFrame(podatki_narocilnica["Postavke"])
 
-# Preverimo, ali so stolpci pravilno poimenovani
-# Če df_narocilnica nima stolpca Naziv_N (ker parser ni našel), ga dodamo prazen
-if "Naziv_N" not in df_narocilnica.columns:
-    df_narocilnica["Naziv_N"] = ""
-if "Naziv_R" not in df_racun.columns:
-    df_racun["Naziv_R"] = ""
+if df_racun.empty:
+    st.error("XML račun ne vsebuje postavk.")
+    st.stop()
+if df_narocilnica.empty:
+    st.error("PDF naročilnica ne vsebuje prepoznanih postavk (KOS).")
+    st.stop()
 
-# Ključ za združevanje: uporabimo prvo besedo iz naziva
-df_racun["Kljuc"] = df_racun["Naziv_R"].astype(str).str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
-df_narocilnica["Kljuc"] = df_narocilnica["Naziv_N"].astype(str).str.extract(r'(Docetaksel|Reseligo|Fulvestrant)', expand=False)
+# Združimo po Kljuc (brez dvojnih končnic, ker stolpci nimajo _R/_N razen tistih, ki jih želimo ohraniti)
+df_merged = pd.merge(
+    df_racun,
+    df_narocilnica,
+    on="Kljuc",
+    how="outer",
+    suffixes=("_R", "_N")
+)
 
-# Združimo podatke
-df_merged = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=('_R', '_N'))
+# Poskrbimo, da stolpca Naziv_R in Naziv_N vedno obstajata
+if "Naziv_R" not in df_merged.columns:
+    df_merged["Naziv_R"] = ""
+if "Naziv_N" not in df_merged.columns:
+    df_merged["Naziv_N"] = ""
+df_merged["Naziv_R"] = df_merged["Naziv_R"].fillna(df_merged["Naziv_N"])
+df_merged["Naziv_N"] = df_merged["Naziv_N"].fillna(df_merged["Naziv_R"])
 
-# Izračun statusov
 def preveri_ceno(row):
     cena_r = row.get("Cena_R")
     cena_n = row.get("Cena_N")
-    if pd.isna(cena_r) or pd.isna(cena_n): 
+    if pd.isna(cena_r) or pd.isna(cena_n):
         return "❌ Manjka podatek"
-    return "✅ Skladno" if abs(cena_r - cena_n) < 0.05 else f"❌ Razlika ({cena_r - cena_n:+.2f} €)"
+    return "✅ Skladno" if abs(cena_r - cena_n) < 0.05 else f"❌ Razlika ({cena_r - cena_n:+.4f} €)"
 
 def preveri_kolicino(row):
     kol_r = row.get("Količina_R")
     kol_n = row.get("Količina_N")
-    if pd.isna(kol_r) or pd.isna(kol_n): 
+    if pd.isna(kol_r) or pd.isna(kol_n):
         return "❌ Manjka podatek"
-    return "✅ Skladno" if kol_r == kol_n else f"❌ Razlika ({int(kol_r - kol_n):+d})"
+    return "✅ Skladno" if abs(kol_r - kol_n) < 0.001 else f"❌ Razlika ({kol_r - kol_n:+.2f})"
 
 df_merged["Status cene"] = df_merged.apply(preveri_ceno, axis=1)
 df_merged["Status količine"] = df_merged.apply(preveri_kolicino, axis=1)
@@ -200,51 +240,74 @@ col_levo, col_desno = st.columns([1.2, 1])
 with col_levo:
     st.subheader(f"Račun št.: {podatki_racun['Račun']}")
     st.write(f"**Dobavitelj:** {podatki_racun['Dobavitelj']}")
-    
+    if podatki_racun.get("Naročilo"):
+        st.write(f"**Naročilo kupca:** {podatki_racun['Naročilo']}")
+    if podatki_narocilnica.get("Naročilo"):
+        st.write(f"**Naročilnica (PDF):** {podatki_narocilnica['Naročilo']}")
+
     tab1, tab2, tab3 = st.tabs(["1 · Cene / popusti / DDV", "2 · Količine", "3 · Povzetek"])
-    
+
     with tab1:
         st.markdown("### Primerjava: Račun ↔ Naročilnica")
-        df_cene = df_merged[["Šifra_R", "Naziv_R", "Cena_R", "Cena_N", "Popust_R", "DDV_R", "Status cene"]].copy()
-        df_cene.columns = ["Šifra", "Naziv", "Cena R (€)", "Cena N (€)", "Popust R (%)", "DDV R (%)", "Status"]
+        df_cene = pd.DataFrame({
+            "Šifra R": df_merged.get("Šifra", ""),
+            "Šifra N": df_merged.get("Šifra_N", ""),
+            "Naziv": df_merged["Naziv_R"],
+            "Cena R (€)": df_merged.get("Cena_R"),
+            "Cena N (€)": df_merged.get("Cena_N"),
+            "Popust R (%)": df_merged.get("Popust_R"),
+            "DDV R (%)": df_merged.get("DDV_R"),
+            "Status": df_merged["Status cene"],
+        })
         st.dataframe(df_cene, use_container_width=True, hide_index=True)
 
     with tab2:
-        st.markdown("### Primerjava: Račun ↔ Prejemnica")
-        df_kol = df_merged[["Šifra_R", "Naziv_R", "Količina_R", "Količina_N", "Status količine"]].copy()
-        df_kol.columns = ["Šifra", "Naziv", "Količina R", "Količina N (Prejeto)", "Status"]
+        st.markdown("### Primerjava: Račun ↔ Naročilnica (količine)")
+        df_kol = pd.DataFrame({
+            "Šifra R": df_merged.get("Šifra", ""),
+            "Šifra N": df_merged.get("Šifra_N", ""),
+            "Naziv": df_merged["Naziv_R"],
+            "Količina R": df_merged.get("Količina_R"),
+            "Količina N": df_merged.get("Količina_N"),
+            "Status": df_merged["Status količine"],
+        })
         st.dataframe(df_kol, use_container_width=True, hide_index=True)
-        
+
     with tab3:
         st.markdown("### Povzetek preverjanja")
-        # Upoštevamo le vrstice, kjer imamo podatke iz obeh dokumentov
-        veljavne_vrstice = df_merged.dropna(subset=["Cena_R", "Cena_N", "Količina_R", "Količina_N"])
-        vse_ok = all("✅" in s for s in veljavne_vrstice["Status cene"]) and all("✅" in s for s in veljavne_vrstice["Status količine"])
-        
+        vse_cene_ok = all("✅" in s for s in df_merged["Status cene"])
+        vse_kol_ok = all("✅" in s for s in df_merged["Status količine"])
+        vse_ok = vse_cene_ok and vse_kol_ok
+
+        st.write(f"**Cene:** {'🟢 Skladno' if vse_cene_ok else '🔴 Odstopanja'}")
+        st.write(f"**Količine:** {'🟢 Skladno' if vse_kol_ok else '🔴 Odstopanja'}")
+
         if vse_ok:
             st.success("🟢 **Vsi podatki so skladni.** Račun se lahko odobri za plačilo.")
             if st.button("✓ Odobri plačilo", type="primary"):
                 st.balloons()
                 st.success("Račun je odobren.")
         else:
-            st.warning("⚠️ **Zaznana so odstopanja.** Preverite rdeče označene vrstice v zavihkih zgoraj.")
+            st.warning("⚠️ **Zaznana so odstopanja.** Preverite rdeče označene vrstice.")
             if st.button("✗ Zavrni / vrni dobavitelju", type="secondary"):
                 st.error("Račun je zavrnjen.")
 
 with col_desno:
     st.subheader("📄 Predogled dokumenta")
-    
-    pdf_za_prikaz = None
+    pdf_moznosti = {}
     if file_pdf_racun:
-        pdf_za_prikaz = file_pdf_racun
-    elif file_prevzemnica:
-        pdf_za_prikaz = file_prevzemnica
-    elif file_narocilnica:
-        pdf_za_prikaz = file_narocilnica
-        
-    if pdf_za_prikaz:
-        path_pdf = f"temp/{pdf_za_prikaz.name}"
-        with open(path_pdf, "wb") as f: f.write(pdf_za_prikaz.getbuffer())
+        pdf_moznosti["PDF Račun"] = file_pdf_racun
+    if file_narocilnica:
+        pdf_moznosti["PDF Naročilnica"] = file_narocilnica
+    if file_prevzemnica:
+        pdf_moznosti["PDF Prejemnica"] = file_prevzemnica
+
+    if pdf_moznosti:
+        izbira = st.radio("Izberi dokument za predogled:", list(pdf_moznosti.keys()), horizontal=True)
+        izbran_file = pdf_moznosti[izbira]
+        path_pdf = f"temp/{izbran_file.name}"
+        with open(path_pdf, "wb") as f:
+            f.write(izbran_file.getbuffer())
         display_pdf(path_pdf)
     else:
         st.info("Naložite PDF dokument v stranskem meniju za predogled.")
