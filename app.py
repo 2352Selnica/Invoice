@@ -15,13 +15,34 @@ st.set_page_config(page_title="Likvidacija računov", layout="wide", initial_sid
 # POMOŽNE FUNKCIJE
 # ==========================================
 
+def varen_float(vrednost, privzeto=0.0):
+    """Varno pretvori poljuben niz v float (odstrani €, %, presledke, zamenja vejico s piko)."""
+    if vrednost is None:
+        return privzeto
+    if isinstance(vrednost, (int, float)):
+        return float(vrednost)
+    s = str(vrednost).strip()
+    if not s:
+        return privzeto
+    # Odstranimo morebitne oznake valut in odstotkov
+    s = s.replace("€", "").replace("%", "").replace(" ", "").strip()
+    # Zamenjamo decimalno vejico s piko (pazimo na tisočice, če so prisotne)
+    if "," in s and "." in s:
+        # npr. 1.234,56 -> 1234.56
+        s = s.replace(".", "").replace(",", ".")
+    else:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return privzeto
+
 def izloci_kljuc(naziv):
     """Iz naziva izlušči enoličen ključ za parjenje (tip + jakost)."""
     if not naziv:
         return ""
-    s = naziv.lower()
+    s = str(naziv).lower()
     if "docetaksel" in s:
-        # Poiščemo mg (npr. 20 mg, 80 mg, 160 mg)
         m = re.search(r'(\d+)\s*mg', s)
         return f"docetaksel_{m.group(1)}" if m else "docetaksel"
     if "reseligo" in s:
@@ -67,16 +88,16 @@ def parse_xml_invoice(file_path):
         naziv = naziv_node.text if naziv_node is not None else ""
         
         kolicina_node = sg26.find('.//ns:S_QTY/ns:C_C186/ns:D_6060', ns)
-        kolicina = float(kolicina_node.text) if kolicina_node is not None else 0.0
+        kolicina = varen_float(kolicina_node.text if kolicina_node is not None else "0")
         
         cena_node = sg26.find('.//ns:G_SG29/ns:S_PRI/ns:C_C509[ns:D_5125="AAB"]/ns:D_5118', ns)
-        cena = float(cena_node.text) if cena_node is not None else 0.0
+        cena = varen_float(cena_node.text if cena_node is not None else "0")
         
         popust_node = sg26.find('.//ns:G_SG39/ns:G_SG41/ns:S_PCD/ns:C_C501/ns:D_5482', ns)
-        popust = float(popust_node.text) if popust_node is not None else 0.0
+        popust = varen_float(popust_node.text if popust_node is not None else "0")
         
         ddv_node = sg26.find('.//ns:G_SG34/ns:S_TAX/ns:C_C243/ns:D_5278', ns)
-        ddv = float(ddv_node.text) if ddv_node is not None else 0.0
+        ddv = varen_float(ddv_node.text if ddv_node is not None else "0")
         
         items.append({
             "Šifra": sifra,
@@ -90,60 +111,125 @@ def parse_xml_invoice(file_path):
     return {"Račun": invoice_no, "Dobavitelj": supplier, "Naročilo": order_ref, "Postavke": items}
 
 def parse_pdf_narocilnica(file_path):
-    """Izvleče podatke iz PDF naročilnice s pomočjo pdfplumber."""
+    """Izvleče podatke iz PDF naročilnice s pomočjo pdfplumber (tabele + besedilo)."""
     items = []
-    with pdfplumber.open(file_path) as pdf:
-        polno_besedilo = "\n".join(page.extract_text() or "" for page in pdf.pages)
-
-    # Poiščemo naročilo št.
     narocilo_st = ""
-    m = re.search(r'NAROČILO\s+št\.?\s*:\s*([A-Z0-9\-/]+)', polno_besedilo)
+    polno_besedilo = ""
+
+    with pdfplumber.open(file_path) as pdf:
+        for page in pdf.pages:
+            besedilo = page.extract_text() or ""
+            polno_besedilo += besedilo + "\n"
+
+            # Poskusimo izluščiti tabele
+            tabele = page.extract_tables()
+            for tabela in tabele:
+                for vrstica in tabela:
+                    if not vrstica:
+                        continue
+                    # Združimo celice v en niz
+                    niz = " ".join([str(c) for c in vrstica if c is not None])
+                    if "KOS" in niz and re.search(r'\d{6}', niz):
+                        # Izluščimo podatke iz celic
+                        # Poiščemo šifro (6 števk, lahko v katerikoli celici)
+                        sifra = ""
+                        for c in vrstica:
+                            if c and re.fullmatch(r'\d{6}', str(c).strip()):
+                                sifra = str(c).strip()
+                                break
+                        if not sifra:
+                            m = re.search(r'\b(\d{6})\b', niz)
+                            if m:
+                                sifra = m.group(1)
+
+                        # Količina: številka pred KOS
+                        kolicina = 0.0
+                        m_kol = re.search(r'([\d\.,]+)\s*KOS', niz)
+                        if m_kol:
+                            kolicina = varen_float(m_kol.group(1))
+
+                        # Cena: poiščemo v celicah za KOS
+                        cena = 0.0
+                        # Pregledamo celice desno od KOS
+                        kos_indeks = None
+                        for i, c in enumerate(vrstica):
+                            if c and "KOS" in str(c).upper():
+                                kos_indeks = i
+                                break
+                        if kos_indeks is not None:
+                            for c in vrstica[kos_indeks+1:]:
+                                if c:
+                                    val = varen_float(c)
+                                    if val > 0 and abs(val - 9.5) > 0.01:
+                                        cena = val
+                                        break
+
+                        # Naziv: vzamemo celico, ki ni šifra, ni KOS, ni številka
+                        naziv = ""
+                        for c in vrstica:
+                            if not c:
+                                continue
+                            cs = str(c).strip()
+                            if cs == sifra or "KOS" in cs.upper():
+                                continue
+                            if re.fullmatch(r'[\d\.,]+', cs):
+                                continue
+                            if len(cs) > 4:
+                                naziv = cs
+                                break
+
+                        if sifra:
+                            items.append({
+                                "Šifra_N": sifra,
+                                "Naziv_N": naziv,
+                                "Količina_N": kolicina,
+                                "Cena_N": cena,
+                                "Kljuc": izloci_kljuc(naziv)
+                            })
+
+    # Če tabele niso vrnile ničesar, poskusimo še z besedilom
+    if not items:
+        for line in polno_besedilo.split('\n'):
+            if "KOS" not in line:
+                continue
+            m_id = re.search(r'\b(\d{6})\b', line)
+            if not m_id:
+                continue
+            sifra = m_id.group(1)
+            m_kol = re.search(r'([\d\.,]+)\s*KOS', line)
+            if not m_kol:
+                continue
+            kolicina = varen_float(m_kol.group(1))
+
+            # Cena: prva številka za KOS, ki ni 9.5
+            po_kos = line.split("KOS", 1)[1]
+            stevilke = re.findall(r'(\d+(?:[\.,]\d+)?)', po_kos)
+            cena = 0.0
+            for num in stevilke:
+                val = varen_float(num)
+                if val > 0 and abs(val - 9.5) > 0.01:
+                    cena = val
+                    break
+
+            # Naziv: izluščimo iz vrstice
+            pred_kos = line.split("KOS", 1)[0]
+            naziv_raw = re.sub(r'^\s*\d+\s+', '', pred_kos)
+            naziv_raw = re.sub(r'\b' + re.escape(sifra) + r'\b', '', naziv_raw)
+            naziv_raw = re.sub(r'\s+[A-ZČŠŽ][A-ZČŠŽ\s]+$', '', naziv_raw).strip()
+
+            items.append({
+                "Šifra_N": sifra,
+                "Naziv_N": naziv_raw,
+                "Količina_N": kolicina,
+                "Cena_N": cena,
+                "Kljuc": izloci_kljuc(naziv_raw)
+            })
+
+    # Poiščemo številko naročila v celotnem besedilu
+    m = re.search(r'NAROČILO\s+št\.?\s*:?\s*([A-Z0-9\-/]+)', polno_besedilo)
     if m:
         narocilo_st = m.group(1)
 
-    # Poiščemo vrstice, ki vsebujejo KOS in 6-mestno šifro (ident)
-    for line in polno_besedilo.split('\n'):
-        if "KOS" not in line:
-            continue
-        # Vrstica mora vsebovati 6-mestni ident (npr. 113755, 110587, 110683 ...)
-        m_id = re.search(r'\b(\d{6})\b', line)
-        if not m_id:
-            continue
-        sifra = m_id.group(1)
-
-        # Količina pred KOS (npr. 12,000 ali 5,000 ali 15,000)
-        m_kol = re.search(r'([\d\.,]+)\s+KOS', line)
-        if not m_kol:
-            continue
-        kolicina = float(m_kol.group(1).replace(',', '.'))
-
-        # Cena: v PDF-ju so za KOS tri številke: cena brez DDV, vrednost brez DDV, popust %, DDV %
-        # Vzamemo prvo številko za KOS, ki ni količina in ni 9,5 (DDV)
-        po_kos = line.split("KOS", 1)[1]
-        stevilke = re.findall(r'(\d+(?:[\.,]\d+)?)', po_kos)
-        cena = 0.0
-        for num in stevilke:
-            val = float(num.replace(',', '.'))
-            if abs(val - 9.5) < 0.01:
-                continue
-            if val > 0:
-                cena = val
-                break
-
-        # Naziv: izluščimo iz vrstice (pred šifro ali med)
-        # Za ključ uporabimo celotno vrstico pred KOS
-        pred_kos = line.split("KOS", 1)[0]
-        naziv_raw = re.sub(r'^\s*\d+\s+', '', pred_kos)
-        naziv_raw = re.sub(r'\b' + re.escape(sifra) + r'\b', '', naziv_raw)
-        naziv_raw = re.sub(r'\s+[A-ZČŠŽ][A-ZČŠŽ\s]+$', '', naziv_raw).strip()
-
-        items.append({
-            "Šifra_N": sifra,
-            "Naziv_N": naziv_raw,
-            "Količina_N": kolicina,
-            "Cena_N": cena,
-            "Kljuc": izloci_kljuc(naziv_raw)
-        })
     return {"Naročilo": narocilo_st, "Postavke": items}
 
 def display_pdf(file_path):
@@ -195,10 +281,10 @@ if df_racun.empty:
     st.error("XML račun ne vsebuje postavk.")
     st.stop()
 if df_narocilnica.empty:
-    st.error("PDF naročilnica ne vsebuje prepoznanih postavk (KOS).")
+    st.error("PDF naročilnica ne vsebuje prepoznanih postavk (KOS). Preverite, ali je PDF skeniran (slika) ali vsebuje besedilo.")
     st.stop()
 
-# Združimo po Kljuc (brez dvojnih končnic, ker stolpci nimajo _R/_N razen tistih, ki jih želimo ohraniti)
+# Združimo po Kljuc
 df_merged = pd.merge(
     df_racun,
     df_narocilnica,
