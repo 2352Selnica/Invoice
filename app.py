@@ -3,6 +3,7 @@ import pandas as pd
 import xml.etree.ElementTree as ET
 import re
 import os
+import base64
 import pdfplumber
 
 # ==========================================
@@ -11,14 +12,12 @@ import pdfplumber
 st.set_page_config(
     page_title="Likvidacija računa – primerjava dokumentov",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",   # <-- stranski meni vedno viden
 )
 
-# Minimalen CSS – samo barve in odtenki (brez postavitve)
+# Minimalen CSS – samo barve in odtenki (brez skrivanja menija)
 st.markdown("""
 <style>
-    header[data-testid="stHeader"] { display: none; }
-    .block-container { padding-top: 1rem; }
     .app-header {
         background: #1e3a5f; color: #fff; padding: 14px 24px;
         border-radius: 6px; margin-bottom: 16px;
@@ -164,20 +163,21 @@ def parse_pdf_narocilnica(file_path):
     return {"Naročilo": m.group(1) if m else "", "Postavke": items}
 
 # ==========================================
-# STRANSKI MENI
+# STRANSKI MENI (okna za vnos datotek)
 # ==========================================
 with st.sidebar:
     st.header("📁 Nalaganje dokumentov")
+    st.write("Naložite datoteke, ki jih izvozite iz ERP sistema.")
     file_racun = st.file_uploader("XML Račun (eSlog)", type=["xml"])
     file_narocilnica = st.file_uploader("PDF Naročilnica", type=["pdf"])
     file_prevzemnica = st.file_uploader("PDF Prejemnica", type=["pdf"])
     file_pdf_racun = st.file_uploader("PDF Račun (za predogled)", type=["pdf"])
 
-# Glava
+# Glava strani
 st.markdown("""
 <div class="app-header">
     <h1>LIKVIDACIJA RAČUNA – PRIMERJAVA DOKUMENTOV</h1>
-    <div class="uporabnik">Uporabnik: M. Kovač</div>
+    <div class="uporabnik">Uporabnik: Boris Petre</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -236,7 +236,7 @@ with col_levo:
         r1 = st.columns(3)
         r1[0].markdown(f"**RAČUN ŠT.**  \n{podatki_racun['Račun']}")
         r1[1].markdown(f"**DOBAVITELJ**  \n{podatki_racun['Dobavitelj']}")
-        r1[2].markdown(f"**KUPEC**  \nUKC Maribor")
+        r1[2].markdown("**KUPEC**  \nUKC Maribor")
 
         r2 = st.columns(3)
         r2[0].markdown("**DATUM RAČUNA**  \n28.08.2026")
