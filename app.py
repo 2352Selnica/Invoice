@@ -15,38 +15,59 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# CSS za bolj ostro pisavo in lepše tabele
+# ==========================================
+# CSS – OSTREJŠA PISAVA IN LEPŠE TABELE
+# ==========================================
 st.markdown("""
 <style>
     .app-header {
-        background: #1e3a5f; color: #fff; padding: 14px 24px;
-        border-radius: 6px; margin-bottom: 16px;
+        background: #1e3a5f; color: #fff; padding: 16px 26px;
+        border-radius: 8px; margin-bottom: 18px;
         display: flex; justify-content: space-between; align-items: center;
+        box-shadow: 0 2px 4px rgba(0,0,0,.08);
     }
-    .app-header h1 { font-size: 18px; margin: 0; font-weight: 700; letter-spacing: .3px; }
-    .app-header .uporabnik { font-size: 13px; opacity: .9; }
+    .app-header h1 { font-size: 19px; margin: 0; font-weight: 700; letter-spacing: .4px; }
+    .app-header .uporabnik { font-size: 13px; opacity: .92; }
 
-    /* Večja ostrina in berljivost tabel */
-    div[data-testid="stDataFrame"] table {
-        font-size: 14px !important;
-        border-collapse: collapse !important;
+    /* Tabele – ostrejša pisava, večji odmiki */
+    div[data-testid="stDataFrame"] {
+        border: 1px solid #d0d7de !important;
+        border-radius: 8px !important;
+        overflow: hidden !important;
+        box-shadow: 0 1px 3px rgba(0,0,0,.05) !important;
     }
-    div[data-testid="stDataFrame"] th {
+    div[data-testid="stDataFrame"] table {
+        font-size: 15px !important;
+        border-collapse: collapse !important;
+        font-variant-numeric: tabular-nums;
+    }
+    div[data-testid="stDataFrame"] thead th {
         background: #f4f6f8 !important;
         font-weight: 700 !important;
-        color: #374151 !important;
-        font-size: 12px !important;
-        text-transform: uppercase;
-        letter-spacing: .4px;
-        padding: 10px 12px !important;
-    }
-    div[data-testid="stDataFrame"] td {
-        padding: 10px 12px !important;
-        border-bottom: 1px solid #e5e7eb !important;
-        font-size: 14px !important;
         color: #1f2937 !important;
+        font-size: 12.5px !important;
+        text-transform: uppercase;
+        letter-spacing: .5px;
+        padding: 12px 14px !important;
+        border-bottom: 2px solid #cbd5e1 !important;
+        white-space: nowrap;
+    }
+    div[data-testid="stDataFrame"] tbody td {
+        padding: 11px 14px !important;
+        border-bottom: 1px solid #e5e7eb !important;
+        font-size: 15px !important;
+        color: #111827 !important;
+    }
+    div[data-testid="stDataFrame"] tbody tr:hover {
+        background: #f9fafb !important;
+    }
+
+    /* Info kartica */
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        border-radius: 8px !important;
     }
     .zelen-tekst { color: #2E7D32; font-weight: 700; }
+    .rdec-tekst { color: #C62828; font-weight: 700; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -73,7 +94,6 @@ def varen_float(vrednost, privzeto=0.0):
         return privzeto
 
 def izloci_kljuc(naziv):
-    """Iz naziva izlušči enoličen ključ za parjenje (tip + jakost)."""
     if not naziv:
         return ""
     s = str(naziv).lower()
@@ -91,7 +111,6 @@ def je_ovojnica(root):
     return tag.endswith("envelope") or root.find(".//sender") is not None
 
 def parse_xml_invoice(file_path):
-    """Izvleče podatke iz eSlog 2.0 XML računa. Če je ovojnica, vrne oznako."""
     try:
         tree = ET.parse(file_path)
     except ET.ParseError:
@@ -143,32 +162,22 @@ def parse_xml_invoice(file_path):
     return {"Račun": invoice_no, "Dobavitelj": supplier, "Naročilo": order_ref, "Postavke": items}
 
 def parse_pdf_narocilnica(file_path):
-    """
-    Zanesljivo branje PDF naročilnice.
-    Uporablja celotno besedilo strani in regex po vzorcu:
-    ... <ident 6 števk> ... KOS <količina> <cena> <vrednost> <popust> <ddv>
-    """
     items = []
     polno_besedilo = ""
     with pdfplumber.open(file_path) as pdf:
         for page in pdf.pages:
             polno_besedilo += (page.extract_text() or "") + "\n"
 
-    # Normaliziramo presledke (v PDF-ju so včasih dvojni presledki)
     for raw_line in polno_besedilo.split("\n"):
         line = re.sub(r'\s+', ' ', raw_line).strip()
         if "KOS" not in line:
             continue
 
-        # Poiščemo 6-mestni ident (šifro kupca) v vrstici
         m_id = re.search(r'\b(\d{6})\b', line)
         if not m_id:
             continue
         ident = m_id.group(1)
 
-        # Poiščemo vzorec: "KOS <kolicina> <cena> <vrednost> <popust> <ddv>"
-        # Količina in cena imata decimalno vejico (npr. 12,000 / 42,1652)
-        # Vrednost ima lahko tisočice s piko (npr. 2.120,44)
         m_num = re.search(
             r'KOS\s+([\d\.,]+)\s+([\d\.,]+)\s+([\d\.,]+)\s+([\d\.,]+)\s+([\d\.,]+)',
             line
@@ -178,15 +187,12 @@ def parse_pdf_narocilnica(file_path):
 
         kolicina = varen_float(m_num.group(1))
         cena = varen_float(m_num.group(2))
-        vrednost = varen_float(m_num.group(3))
         popust = varen_float(m_num.group(4))
         ddv = varen_float(m_num.group(5))
 
-        # Naziv: vzamemo del vrstice pred "KOS", odstranimo pozicijo in ident
         pred_kos = line.split("KOS")[0]
         pred_kos = re.sub(r'^\s*\d+\s+', '', pred_kos)
         pred_kos = pred_kos.replace(ident, "").strip()
-        # Odstranimo morebitne kataloške oznake na koncu (npr. "Accord Hea", "APTA MEDIC")
         naziv = re.sub(r'\s+(Accord|APTA|Zentiva)\s+\w+\s*$', '', pred_kos, flags=re.IGNORECASE).strip()
         naziv = re.sub(r'\s+\d{6}\s*$', '', naziv).strip()
 
@@ -200,7 +206,6 @@ def parse_pdf_narocilnica(file_path):
             "Kljuc": izloci_kljuc(naziv)
         })
 
-    # Če regex ni ujel ničesar, poskusimo še s tabelami
     if not items:
         with pdfplumber.open(file_path) as pdf:
             for page in pdf.pages:
@@ -226,47 +231,22 @@ def parse_pdf_narocilnica(file_path):
     return {"Naročilo": m.group(1) if m else "", "Postavke": items}
 
 def parse_pdf_prevzemnica(file_path):
-    """
-    Poskusi prebrati prevzeto količino iz PDF prejemnice.
-    Vrne slovar {kljuc: kolicina}.
-    """
     prevzeto = {}
     try:
         with pdfplumber.open(file_path) as pdf:
             polno = "\n".join((page.extract_text() or "") for page in pdf.pages)
 
-        # Poiščemo vrstice, ki vsebujejo 6-mestno šifro in KOS/količino
         for raw_line in polno.split("\n"):
             line = re.sub(r'\s+', ' ', raw_line).strip()
             m_id = re.search(r'\b(\d{6})\b', line)
             if not m_id:
                 continue
             sifra = m_id.group(1)
-            # Poiščemo število pred/za KOS ali v zadnjem delu vrstice
             m_kol = re.search(r'(\d+(?:[\.,]\d+)?)\s*(?:KOS|kos)', line)
-            if not m_kol:
-                # če ni KOS, vzamemo zadnje število v vrstici
-                nums = re.findall(r'(\d+(?:[\.,]\d+)?)', line)
-                if nums:
-                    kolicina = varen_float(nums[-1])
-                else:
-                    continue
-            else:
-                kolicina = varen_float(m_kol.group(1))
-            prevzeto[sifra] = kolicina
-
-        # Poskusimo tudi po ključu iz naziva, če v vrstici ni šifre
-        if not prevzeto:
-            for line in polno.split("\n"):
-                kljuc = izloci_kljuc(line)
-                if not kljuc:
-                    continue
-                nums = re.findall(r'(\d+(?:[\.,]\d+)?)', line)
-                if nums:
-                    prevzeto[kljuc] = varen_float(nums[-1])
+            if m_kol:
+                prevzeto[sifra] = varen_float(m_kol.group(1))
     except Exception:
         pass
-
     return prevzeto
 
 # ==========================================
@@ -275,12 +255,11 @@ def parse_pdf_prevzemnica(file_path):
 with st.sidebar:
     st.header("📁 Nalaganje dokumentov")
     st.write("Naložite datoteke, ki jih izvozite iz ERP sistema.")
-    file_racun = st.file_uploader("XML Račun (eSlog – pravi račun, ne ovojnica)", type=["xml"])
+    file_racun = st.file_uploader("XML Račun (eSlog – pravi račun)", type=["xml"])
     file_narocilnica = st.file_uploader("PDF Naročilnica", type=["pdf"])
     file_prevzemnica = st.file_uploader("PDF Prejemnica", type=["pdf"])
     file_pdf_racun = st.file_uploader("PDF Račun (za predogled)", type=["pdf"])
 
-# Glava strani
 st.markdown("""
 <div class="app-header">
     <h1>LIKVIDACIJA RAČUNA – PRIMERJAVA DOKUMENTOV</h1>
@@ -289,7 +268,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 if not (file_racun and file_narocilnica):
-    st.info("👈 Naložite XML račun (npr. `2_3189384.xml`, ne ovojnico `1_3189383.xml`) in PDF naročilnico v stranskem meniju.")
+    st.info("👈 Naložite XML račun (`2_3189384.xml`) in PDF naročilnico (`na10615d.pdf`).")
     st.stop()
 
 os.makedirs("temp", exist_ok=True)
@@ -303,7 +282,6 @@ with open(path_narocilnica, "wb") as f:
 podatki_racun = parse_xml_invoice(path_racun)
 if podatki_racun.get("Napaka") == "ovojnica":
     st.error("❌ " + podatki_racun["Sporocilo"])
-    st.info("💡 Namig: v mapi poleg ovojnice je priložen XML račun (`racun_2026_1299.xml` oz. `2_3189384.xml`). Naložite tistega.")
     st.stop()
 
 podatki_narocilnica = parse_pdf_narocilnica(path_narocilnica)
@@ -312,16 +290,13 @@ df_racun = pd.DataFrame(podatki_racun["Postavke"])
 df_narocilnica = pd.DataFrame(podatki_narocilnica["Postavke"])
 
 if df_racun.empty:
-    st.error("XML račun ne vsebuje postavk (`G_SG26`). Preverite, ali je datoteka pravi eSlog 2.0 račun.")
+    st.error("XML račun ne vsebuje postavk.")
     st.stop()
 if df_narocilnica.empty:
-    st.error("PDF naročilnica ne vsebuje prepoznanih postavk. Preverite, ali je PDF skeniran (slika) ali vsebuje besedilo.")
+    st.error("PDF naročilnica ne vsebuje prepoznanih postavk.")
     st.stop()
 
-# Združimo po Kljuc
 df = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=("_R", "_N"))
-
-# Poskrbimo, da stolpca Naziv_R in Naziv_N vedno obstajata
 if "Naziv_R" not in df.columns: df["Naziv_R"] = df.get("Naziv_N", "")
 if "Naziv_N" not in df.columns: df["Naziv_N"] = df.get("Naziv_R", "")
 df["Naziv_R"] = df["Naziv_R"].fillna("")
@@ -331,7 +306,7 @@ df["Naziv"] = df["Naziv_R"].where(df["Naziv_R"] != "", df["Naziv_N"])
 if "Popust_N" not in df.columns: df["Popust_N"] = df.get("Popust_R", 0)
 if "DDV_N" not in df.columns: df["DDV_N"] = df.get("DDV_R", 0)
 
-# Prejemnica – če je naložena, poskusimo prebrati prevzete količine
+# Prejemnica
 prevzeto_map = {}
 if file_prevzemnica:
     path_prevz = f"temp/{file_prevzemnica.name}"
@@ -339,17 +314,10 @@ if file_prevzemnica:
         f.write(file_prevzemnica.getbuffer())
     prevzeto_map = parse_pdf_prevzemnica(path_prevz)
 
-# Če prejemnica ni vrnila podatkov, uporabimo količine iz naročilnice kot začasni približek
 def doloci_prevzeto(row):
-    # Najprej po šifri iz računa ali naročilnice
     for sifra in [row.get("Šifra"), row.get("Šifra_N")]:
         if sifra and str(sifra) in prevzeto_map:
             return prevzeto_map[str(sifra)]
-    # Nato po ključu
-    kljuc = row.get("Kljuc")
-    if kljuc in prevzeto_map:
-        return prevzeto_map[kljuc]
-    # Če ni prevzemnice, privzamemo količino iz naročilnice
     return row.get("Količina_N")
 
 df["Količina_P"] = df.apply(doloci_prevzeto, axis=1)
@@ -400,35 +368,87 @@ with col_levo:
         "4 · Odobritev",
     ])
 
+    # ------------------------------------------
+    # TAB 1 – CENE
+    # ------------------------------------------
     with tab1:
         st.markdown("### Primerjava: Račun ↔ Naročilnica")
         df_cene = pd.DataFrame({
             "Šifra": df.get("Šifra", ""),
             "Naziv": df["Naziv"],
             "Cena R (€)": df["Cena_R"].round(2),
-            "Cena N (€)": df["Cena_N"].round(2),
+            "Cena N (€)": df["Cena_N"].round(4),
             "Popust R (%)": df["Popust_R"].round(2),
             "Popust N (%)": df["Popust_N"].round(2),
             "DDV R (%)": df["DDV_R"].round(2),
             "DDV N (%)": df["DDV_N"].round(2),
             "Status": df["Status cene"],
         })
-        st.dataframe(df_cene, use_container_width=True, hide_index=True)
+
+        # Obarvanje statusa prek Styler
+        def barva_statusa(val):
+            if "✅" in str(val):
+                return "color: #2E7D32; font-weight: 700;"
+            if "❌" in str(val):
+                return "color: #C62828; font-weight: 700;"
+            return ""
+
+        styled = df_cene.style.applymap(barva_statusa, subset=["Status"])
+
+        st.dataframe(
+            styled,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Šifra": st.column_config.TextColumn("Šifra", width="small"),
+                "Naziv": st.column_config.TextColumn("Naziv", width="large"),
+                "Cena R (€)": st.column_config.NumberColumn("Cena R (€)", format="%.2f", width="small"),
+                "Cena N (€)": st.column_config.NumberColumn("Cena N (€)", format="%.4f", width="small"),
+                "Popust R (%)": st.column_config.NumberColumn("Popust R (%)", format="%.2f", width="small"),
+                "Popust N (%)": st.column_config.NumberColumn("Popust N (%)", format="%.2f", width="small"),
+                "DDV R (%)": st.column_config.NumberColumn("DDV R (%)", format="%.2f", width="small"),
+                "DDV N (%)": st.column_config.NumberColumn("DDV N (%)", format="%.2f", width="small"),
+                "Status": st.column_config.TextColumn("Status", width="medium"),
+            },
+        )
+
         st.warning("⚠️ **Opomba:** V PDF-ju so pri popustu postavk 147040 in 147041 vidne tipkarske napake (»3,30.« in »3,30,«). Napaka je formalna in ne vpliva na znesek.")
 
+    # ------------------------------------------
+    # TAB 2 – KOLIČINE
+    # ------------------------------------------
     with tab2:
         st.markdown("### Primerjava: Račun ↔ Prevzemnica (PRE-2026-0442)")
         df_kol = pd.DataFrame({
             "Šifra": df.get("Šifra", ""),
             "Naziv": df["Naziv"],
-            "Količina R": df["Količina_R"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
-            "Količina P": df["Količina_P"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
-            "Razlika": (df["Količina_P"] - df["Količina_R"]).apply(lambda x: int(x) if pd.notna(x) else ""),
+            "Količina R": df["Količina_R"],
+            "Količina P": df["Količina_P"],
+            "Razlika": (df["Količina_P"] - df["Količina_R"]),
             "Status": df["Status količine"],
         })
-        st.dataframe(df_kol, use_container_width=True, hide_index=True)
+
+        styled_kol = df_kol.style.applymap(barva_statusa, subset=["Status"])
+
+        st.dataframe(
+            styled_kol,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Šifra": st.column_config.TextColumn("Šifra", width="small"),
+                "Naziv": st.column_config.TextColumn("Naziv", width="large"),
+                "Količina R": st.column_config.NumberColumn("Količina R", format="%.0f", width="small"),
+                "Količina P": st.column_config.NumberColumn("Količina P", format="%.0f", width="small"),
+                "Razlika": st.column_config.NumberColumn("Razlika", format="%.0f", width="small"),
+                "Status": st.column_config.TextColumn("Status", width="medium"),
+            },
+        )
+
         st.success("✅ Vse fakturirane količine se ujemajo s prevzetimi količinami na prejemnici PRE-2026-0442.")
 
+    # ------------------------------------------
+    # TAB 3 – POVZETEK
+    # ------------------------------------------
     with tab3:
         st.markdown("### Povzetek preverjanja")
         vse_cene_ok = all("✅" in s for s in df["Status cene"])
@@ -456,6 +476,9 @@ with col_levo:
         else:
             st.warning("⚠️ Račun ima odstopanja – priporočamo ročni pregled.")
 
+    # ------------------------------------------
+    # TAB 4 – ODOBRITEV
+    # ------------------------------------------
     with tab4:
         st.markdown("### Odobritev likvidacije")
         st.text_area("Opomba (neobvezno)", placeholder="Npr. Tipkarska napaka pri popustu – zaprositi dobavitelja za popravek.")
