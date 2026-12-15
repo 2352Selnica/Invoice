@@ -15,6 +15,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+# CSS za bolj ostro pisavo in lepše tabele
 st.markdown("""
 <style>
     .app-header {
@@ -22,8 +23,29 @@ st.markdown("""
         border-radius: 6px; margin-bottom: 16px;
         display: flex; justify-content: space-between; align-items: center;
     }
-    .app-header h1 { font-size: 18px; margin: 0; }
+    .app-header h1 { font-size: 18px; margin: 0; font-weight: 700; letter-spacing: .3px; }
     .app-header .uporabnik { font-size: 13px; opacity: .9; }
+
+    /* Večja ostrina in berljivost tabel */
+    div[data-testid="stDataFrame"] table {
+        font-size: 14px !important;
+        border-collapse: collapse !important;
+    }
+    div[data-testid="stDataFrame"] th {
+        background: #f4f6f8 !important;
+        font-weight: 700 !important;
+        color: #374151 !important;
+        font-size: 12px !important;
+        text-transform: uppercase;
+        letter-spacing: .4px;
+        padding: 10px 12px !important;
+    }
+    div[data-testid="stDataFrame"] td {
+        padding: 10px 12px !important;
+        border-bottom: 1px solid #e5e7eb !important;
+        font-size: 14px !important;
+        color: #1f2937 !important;
+    }
     .zelen-tekst { color: #2E7D32; font-weight: 700; }
 </style>
 """, unsafe_allow_html=True)
@@ -38,7 +60,7 @@ def varen_float(vrednost, privzeto=0.0):
     if isinstance(vrednost, (int, float)):
         return float(vrednost)
     s = str(vrednost).strip()
-    if not s:
+    if not s or s.lower() == "none":
         return privzeto
     s = s.replace("€", "").replace("%", "").replace(" ", "").strip()
     if "," in s and "." in s:
@@ -82,7 +104,6 @@ def parse_xml_invoice(file_path):
         tree = ET.ElementTree(root)
 
     root = tree.getroot()
-
     if je_ovojnica(root):
         ext_id = root.findtext('.//external_doc_id', default="")
         return {
@@ -122,83 +143,131 @@ def parse_xml_invoice(file_path):
     return {"Račun": invoice_no, "Dobavitelj": supplier, "Naročilo": order_ref, "Postavke": items}
 
 def parse_pdf_narocilnica(file_path):
-    """Izvleče podatke iz PDF naročilnice po stolpcih tabele."""
+    """
+    Zanesljivo branje PDF naročilnice.
+    Uporablja celotno besedilo strani in regex po vzorcu:
+    ... <ident 6 števk> ... KOS <količina> <cena> <vrednost> <popust> <ddv>
+    """
     items = []
     polno_besedilo = ""
-
     with pdfplumber.open(file_path) as pdf:
         for page in pdf.pages:
             polno_besedilo += (page.extract_text() or "") + "\n"
 
-            for tabela in page.extract_tables():
-                for vrstica in tabela:
-                    if not vrstica or len(vrstica) < 10:
-                        continue
+    # Normaliziramo presledke (v PDF-ju so včasih dvojni presledki)
+    for raw_line in polno_besedilo.split("\n"):
+        line = re.sub(r'\s+', ' ', raw_line).strip()
+        if "KOS" not in line:
+            continue
 
-                    # Vrstica mora imeti ident (6 števk) v stolpcu 2 in "KOS" v stolpcu 4
-                    ident = str(vrstica[2]).strip() if vrstica[2] else ""
-                    em = str(vrstica[4]).strip().upper() if vrstica[4] else ""
-                    if not re.fullmatch(r'\d{6}', ident) or em != "KOS":
-                        continue
+        # Poiščemo 6-mestni ident (šifro kupca) v vrstici
+        m_id = re.search(r'\b(\d{6})\b', line)
+        if not m_id:
+            continue
+        ident = m_id.group(1)
 
-                    naziv = str(vrstica[1]).strip() if vrstica[1] else ""
-                    kolicina = varen_float(vrstica[5])
-                    cena = varen_float(vrstica[6])
-                    popust = varen_float(vrstica[8])
-                    ddv = varen_float(vrstica[9])
+        # Poiščemo vzorec: "KOS <kolicina> <cena> <vrednost> <popust> <ddv>"
+        # Količina in cena imata decimalno vejico (npr. 12,000 / 42,1652)
+        # Vrednost ima lahko tisočice s piko (npr. 2.120,44)
+        m_num = re.search(
+            r'KOS\s+([\d\.,]+)\s+([\d\.,]+)\s+([\d\.,]+)\s+([\d\.,]+)\s+([\d\.,]+)',
+            line
+        )
+        if not m_num:
+            continue
 
-                    items.append({
-                        "Šifra_N": ident,
-                        "Naziv_N": naziv,
-                        "Količina_N": kolicina,
-                        "Cena_N": cena,
-                        "Popust_N": popust,
-                        "DDV_N": ddv,
-                        "Kljuc": izloci_kljuc(naziv)
-                    })
+        kolicina = varen_float(m_num.group(1))
+        cena = varen_float(m_num.group(2))
+        vrednost = varen_float(m_num.group(3))
+        popust = varen_float(m_num.group(4))
+        ddv = varen_float(m_num.group(5))
 
-    # Če extract_tables ne vrne nič (npr. skeniran PDF), uporabimo rezervno metodo
+        # Naziv: vzamemo del vrstice pred "KOS", odstranimo pozicijo in ident
+        pred_kos = line.split("KOS")[0]
+        pred_kos = re.sub(r'^\s*\d+\s+', '', pred_kos)
+        pred_kos = pred_kos.replace(ident, "").strip()
+        # Odstranimo morebitne kataloške oznake na koncu (npr. "Accord Hea", "APTA MEDIC")
+        naziv = re.sub(r'\s+(Accord|APTA|Zentiva)\s+\w+\s*$', '', pred_kos, flags=re.IGNORECASE).strip()
+        naziv = re.sub(r'\s+\d{6}\s*$', '', naziv).strip()
+
+        items.append({
+            "Šifra_N": ident,
+            "Naziv_N": naziv,
+            "Količina_N": kolicina,
+            "Cena_N": cena,
+            "Popust_N": popust,
+            "DDV_N": ddv,
+            "Kljuc": izloci_kljuc(naziv)
+        })
+
+    # Če regex ni ujel ničesar, poskusimo še s tabelami
     if not items:
-        for line in polno_besedilo.split('\n'):
-            if "KOS" not in line:
-                continue
+        with pdfplumber.open(file_path) as pdf:
+            for page in pdf.pages:
+                for tabela in page.extract_tables():
+                    for vrstica in tabela:
+                        if not vrstica or len(vrstica) < 10:
+                            continue
+                        ident = str(vrstica[2]).strip() if vrstica[2] else ""
+                        em = str(vrstica[4]).strip().upper() if vrstica[4] else ""
+                        if not re.fullmatch(r'\d{6}', ident) or em != "KOS":
+                            continue
+                        items.append({
+                            "Šifra_N": ident,
+                            "Naziv_N": str(vrstica[1] or "").strip(),
+                            "Količina_N": varen_float(vrstica[5]),
+                            "Cena_N": varen_float(vrstica[6]),
+                            "Popust_N": varen_float(vrstica[8]),
+                            "DDV_N": varen_float(vrstica[9]),
+                            "Kljuc": izloci_kljuc(str(vrstica[1] or ""))
+                        })
+
+    m = re.search(r'NAROČILO\s+št\.?\s*:?\s*([A-Z0-9\-/]+)', polno_besedilo)
+    return {"Naročilo": m.group(1) if m else "", "Postavke": items}
+
+def parse_pdf_prevzemnica(file_path):
+    """
+    Poskusi prebrati prevzeto količino iz PDF prejemnice.
+    Vrne slovar {kljuc: kolicina}.
+    """
+    prevzeto = {}
+    try:
+        with pdfplumber.open(file_path) as pdf:
+            polno = "\n".join((page.extract_text() or "") for page in pdf.pages)
+
+        # Poiščemo vrstice, ki vsebujejo 6-mestno šifro in KOS/količino
+        for raw_line in polno.split("\n"):
+            line = re.sub(r'\s+', ' ', raw_line).strip()
             m_id = re.search(r'\b(\d{6})\b', line)
             if not m_id:
                 continue
             sifra = m_id.group(1)
-            m_kol = re.search(r'([\d\.,]+)\s*KOS', line)
+            # Poiščemo število pred/za KOS ali v zadnjem delu vrstice
+            m_kol = re.search(r'(\d+(?:[\.,]\d+)?)\s*(?:KOS|kos)', line)
             if not m_kol:
-                continue
-            kolicina = varen_float(m_kol.group(1))
+                # če ni KOS, vzamemo zadnje število v vrstici
+                nums = re.findall(r'(\d+(?:[\.,]\d+)?)', line)
+                if nums:
+                    kolicina = varen_float(nums[-1])
+                else:
+                    continue
+            else:
+                kolicina = varen_float(m_kol.group(1))
+            prevzeto[sifra] = kolicina
 
-            # Poiščemo ceno za KOS (druga številka za KOS, ki ni DDV 9.5)
-            po_kos = line.split("KOS", 1)[1]
-            stevilke = re.findall(r'(\d+(?:[\.,]\d+)?)', po_kos)
-            cena = 0.0
-            for num in stevilke:
-                val = varen_float(num)
-                if val > 0 and abs(val - 9.5) > 0.01:
-                    cena = val
-                    break
+        # Poskusimo tudi po ključu iz naziva, če v vrstici ni šifre
+        if not prevzeto:
+            for line in polno.split("\n"):
+                kljuc = izloci_kljuc(line)
+                if not kljuc:
+                    continue
+                nums = re.findall(r'(\d+(?:[\.,]\d+)?)', line)
+                if nums:
+                    prevzeto[kljuc] = varen_float(nums[-1])
+    except Exception:
+        pass
 
-            # Naziv
-            pred_kos = line.split("KOS", 1)[0]
-            naziv_raw = re.sub(r'^\s*\d+\s+', '', pred_kos)
-            naziv_raw = re.sub(r'\b' + re.escape(sifra) + r'\b', '', naziv_raw)
-            naziv_raw = re.sub(r'\s+[A-ZČŠŽ][A-ZČŠŽ\s]+$', '', naziv_raw).strip()
-
-            items.append({
-                "Šifra_N": sifra,
-                "Naziv_N": naziv_raw,
-                "Količina_N": kolicina,
-                "Cena_N": cena,
-                "Popust_N": 0.0,
-                "DDV_N": 9.5,
-                "Kljuc": izloci_kljuc(naziv_raw)
-            })
-
-    m = re.search(r'NAROČILO\s+št\.?\s*:?\s*([A-Z0-9\-/]+)', polno_besedilo)
-    return {"Naročilo": m.group(1) if m else "", "Postavke": items}
+    return prevzeto
 
 # ==========================================
 # STRANSKI MENI
@@ -232,7 +301,6 @@ with open(path_narocilnica, "wb") as f:
     f.write(file_narocilnica.getbuffer())
 
 podatki_racun = parse_xml_invoice(path_racun)
-
 if podatki_racun.get("Napaka") == "ovojnica":
     st.error("❌ " + podatki_racun["Sporocilo"])
     st.info("💡 Namig: v mapi poleg ovojnice je priložen XML račun (`racun_2026_1299.xml` oz. `2_3189384.xml`). Naložite tistega.")
@@ -250,24 +318,41 @@ if df_narocilnica.empty:
     st.error("PDF naročilnica ne vsebuje prepoznanih postavk. Preverite, ali je PDF skeniran (slika) ali vsebuje besedilo.")
     st.stop()
 
-# Združimo po Kljuc (brez dvojnih končnic)
+# Združimo po Kljuc
 df = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=("_R", "_N"))
 
 # Poskrbimo, da stolpca Naziv_R in Naziv_N vedno obstajata
-if "Naziv_R" not in df.columns:
-    df["Naziv_R"] = df.get("Naziv_N", "")
-if "Naziv_N" not in df.columns:
-    df["Naziv_N"] = df.get("Naziv_R", "")
-
+if "Naziv_R" not in df.columns: df["Naziv_R"] = df.get("Naziv_N", "")
+if "Naziv_N" not in df.columns: df["Naziv_N"] = df.get("Naziv_R", "")
 df["Naziv_R"] = df["Naziv_R"].fillna("")
 df["Naziv_N"] = df["Naziv_N"].fillna("")
 df["Naziv"] = df["Naziv_R"].where(df["Naziv_R"] != "", df["Naziv_N"])
 
-# Privzeti vrednosti za popust N in DDV N, če jih PDF ne vrne
-if "Popust_N" not in df.columns:
-    df["Popust_N"] = df.get("Popust_R", 0)
-if "DDV_N" not in df.columns:
-    df["DDV_N"] = df.get("DDV_R", 0)
+if "Popust_N" not in df.columns: df["Popust_N"] = df.get("Popust_R", 0)
+if "DDV_N" not in df.columns: df["DDV_N"] = df.get("DDV_R", 0)
+
+# Prejemnica – če je naložena, poskusimo prebrati prevzete količine
+prevzeto_map = {}
+if file_prevzemnica:
+    path_prevz = f"temp/{file_prevzemnica.name}"
+    with open(path_prevz, "wb") as f:
+        f.write(file_prevzemnica.getbuffer())
+    prevzeto_map = parse_pdf_prevzemnica(path_prevz)
+
+# Če prejemnica ni vrnila podatkov, uporabimo količine iz naročilnice kot začasni približek
+def doloci_prevzeto(row):
+    # Najprej po šifri iz računa ali naročilnice
+    for sifra in [row.get("Šifra"), row.get("Šifra_N")]:
+        if sifra and str(sifra) in prevzeto_map:
+            return prevzeto_map[str(sifra)]
+    # Nato po ključu
+    kljuc = row.get("Kljuc")
+    if kljuc in prevzeto_map:
+        return prevzeto_map[kljuc]
+    # Če ni prevzemnice, privzamemo količino iz naročilnice
+    return row.get("Količina_N")
+
+df["Količina_P"] = df.apply(doloci_prevzeto, axis=1)
 
 def status_cene(row):
     if pd.isna(row.get("Cena_R")) or pd.isna(row.get("Cena_N")):
@@ -277,11 +362,11 @@ def status_cene(row):
     return f"❌ Razlika ({row['Cena_R'] - row['Cena_N']:+.4f} €)"
 
 def status_kolicine(row):
-    if pd.isna(row.get("Količina_R")) or pd.isna(row.get("Količina_N")):
+    if pd.isna(row.get("Količina_R")) or pd.isna(row.get("Količina_P")):
         return "❌ Manjka"
-    if abs(row["Količina_R"] - row["Količina_N"]) < 0.001:
+    if abs(row["Količina_R"] - row["Količina_P"]) < 0.001:
         return "✅ Skladno"
-    return f"❌ Razlika ({row['Količina_R'] - row['Količina_N']:+.2f})"
+    return f"❌ Razlika ({row['Količina_R'] - row['Količina_P']:+.2f})"
 
 df["Status cene"] = df.apply(status_cene, axis=1)
 df["Status količine"] = df.apply(status_kolicine, axis=1)
@@ -337,8 +422,8 @@ with col_levo:
             "Šifra": df.get("Šifra", ""),
             "Naziv": df["Naziv"],
             "Količina R": df["Količina_R"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
-            "Količina N": df["Količina_N"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
-            "Razlika": (df["Količina_N"] - df["Količina_R"]).apply(lambda x: int(x) if pd.notna(x) else ""),
+            "Količina P": df["Količina_P"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
+            "Razlika": (df["Količina_P"] - df["Količina_R"]).apply(lambda x: int(x) if pd.notna(x) else ""),
             "Status": df["Status količine"],
         })
         st.dataframe(df_kol, use_container_width=True, hide_index=True)
