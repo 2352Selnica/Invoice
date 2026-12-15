@@ -12,10 +12,9 @@ import pdfplumber
 st.set_page_config(
     page_title="Likvidacija računa – primerjava dokumentov",
     layout="wide",
-    initial_sidebar_state="expanded",   # <-- stranski meni vedno viden
+    initial_sidebar_state="expanded",
 )
 
-# Minimalen CSS – samo barve in odtenki (brez skrivanja menija)
 st.markdown("""
 <style>
     .app-header {
@@ -25,10 +24,7 @@ st.markdown("""
     }
     .app-header h1 { font-size: 18px; margin: 0; }
     .app-header .uporabnik { font-size: 13px; opacity: .9; }
-    div[data-testid="stMetricValue"] { color: #2E7D32; font-size: 18px; }
     .zelen-tekst { color: #2E7D32; font-weight: 700; }
-    .rdec-tekst { color: #C62828; font-weight: 700; }
-    .rumen-tekst { color: #F9A825; font-weight: 700; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -67,17 +63,36 @@ def izloci_kljuc(naziv):
         return "fulvestrant_250"
     return s.split()[0] if s.split() else ""
 
+def je_ovojnica(root):
+    """Preveri, ali je XML ovojnica (envelope) namesto pravega računa."""
+    tag = root.tag.lower()
+    return tag.endswith("envelope") or root.find(".//sender") is not None
+
 def parse_xml_invoice(file_path):
+    """Izvleče podatke iz eSlog 2.0 XML računa. Če je ovojnica, vrne oznako."""
     try:
         tree = ET.parse(file_path)
     except ET.ParseError:
         with open(file_path, 'rb') as f:
             xml_data = f.read()
+        # Odstranimo BOM, če je prisoten
+        if xml_data.startswith(b'\xef\xbb\xbf'):
+            xml_data = xml_data[3:]
         xml_str = xml_data.decode('utf-8', errors='replace')
         root = ET.fromstring(xml_str.encode('utf-8'))
         tree = ET.ElementTree(root)
 
     root = tree.getroot()
+
+    if je_ovojnica(root):
+        # Ovojnica – poskusimo izluščiti external_doc_id in opozoriti
+        ext_id = root.findtext('.//external_doc_id', default="")
+        return {
+            "Napaka": "ovojnica",
+            "Sporocilo": f"Datoteka je ovojnica e-računa (external_doc_id: {ext_id}), ne pa sam račun. Naložite priloženi XML račun (npr. racun_2026_1299.xml oz. 2_3189384.xml).",
+            "Postavke": []
+        }
+
     ns = {'ns': 'urn:eslog:2.00'}
 
     invoice_no = root.findtext('.//ns:D_1004', default="Neznan", namespaces=ns)
@@ -159,16 +174,50 @@ def parse_pdf_narocilnica(file_path):
                         "Cena_N": cena,
                         "Kljuc": izloci_kljuc(naziv)
                     })
+
+    # Rezervno branje po vrsticah, če tabele niso vrnile nič
+    if not items:
+        for line in polno_besedilo.split('\n'):
+            if "KOS" not in line:
+                continue
+            m_id = re.search(r'\b(\d{6})\b', line)
+            if not m_id:
+                continue
+            sifra = m_id.group(1)
+            m_kol = re.search(r'([\d\.,]+)\s*KOS', line)
+            if not m_kol:
+                continue
+            kolicina = varen_float(m_kol.group(1))
+            po_kos = line.split("KOS", 1)[1]
+            stevilke = re.findall(r'(\d+(?:[\.,]\d+)?)', po_kos)
+            cena = 0.0
+            for num in stevilke:
+                val = varen_float(num)
+                if val > 0 and abs(val - 9.5) > 0.01:
+                    cena = val
+                    break
+            pred_kos = line.split("KOS", 1)[0]
+            naziv_raw = re.sub(r'^\s*\d+\s+', '', pred_kos)
+            naziv_raw = re.sub(r'\b' + re.escape(sifra) + r'\b', '', naziv_raw)
+            naziv_raw = re.sub(r'\s+[A-ZČŠŽ][A-ZČŠŽ\s]+$', '', naziv_raw).strip()
+            items.append({
+                "Šifra_N": sifra,
+                "Naziv_N": naziv_raw,
+                "Količina_N": kolicina,
+                "Cena_N": cena,
+                "Kljuc": izloci_kljuc(naziv_raw)
+            })
+
     m = re.search(r'NAROČILO\s+št\.?\s*:?\s*([A-Z0-9\-/]+)', polno_besedilo)
     return {"Naročilo": m.group(1) if m else "", "Postavke": items}
 
 # ==========================================
-# STRANSKI MENI (okna za vnos datotek)
+# STRANSKI MENI
 # ==========================================
 with st.sidebar:
     st.header("📁 Nalaganje dokumentov")
     st.write("Naložite datoteke, ki jih izvozite iz ERP sistema.")
-    file_racun = st.file_uploader("XML Račun (eSlog)", type=["xml"])
+    file_racun = st.file_uploader("XML Račun (eSlog – pravi račun, ne ovojnica)", type=["xml"])
     file_narocilnica = st.file_uploader("PDF Naročilnica", type=["pdf"])
     file_prevzemnica = st.file_uploader("PDF Prejemnica", type=["pdf"])
     file_pdf_racun = st.file_uploader("PDF Račun (za predogled)", type=["pdf"])
@@ -182,7 +231,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 if not (file_racun and file_narocilnica):
-    st.info("👈 Naložite XML račun in PDF naročilnico v stranskem meniju.")
+    st.info("👈 Naložite XML račun (npr. `2_3189384.xml`, ne ovojnico `1_3189383.xml`) in PDF naročilnico v stranskem meniju.")
     st.stop()
 
 os.makedirs("temp", exist_ok=True)
@@ -194,13 +243,23 @@ with open(path_narocilnica, "wb") as f:
     f.write(file_narocilnica.getbuffer())
 
 podatki_racun = parse_xml_invoice(path_racun)
+
+# Če je uporabnik naložil ovojnico, prikažemo jasno opozorilo in ustavimo
+if podatki_racun.get("Napaka") == "ovojnica":
+    st.error("❌ " + podatki_racun["Sporocilo"])
+    st.info("💡 Namig: v mapi poleg ovojnice je priložen XML račun (`racun_2026_1299.xml` oz. `2_3189384.xml`). Naložite tistega.")
+    st.stop()
+
 podatki_narocilnica = parse_pdf_narocilnica(path_narocilnica)
 
 df_racun = pd.DataFrame(podatki_racun["Postavke"])
 df_narocilnica = pd.DataFrame(podatki_narocilnica["Postavke"])
 
-if df_racun.empty or df_narocilnica.empty:
-    st.error("Eden od dokumentov nima prepoznanih postavk.")
+if df_racun.empty:
+    st.error("XML račun ne vsebuje postavk (`G_SG26`). Preverite, ali je datoteka pravi eSlog 2.0 račun.")
+    st.stop()
+if df_narocilnica.empty:
+    st.error("PDF naročilnica ne vsebuje prepoznanih postavk. Preverite, ali je PDF skeniran (slika) ali vsebuje besedilo.")
     st.stop()
 
 df = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=("_R", "_N"))
@@ -226,12 +285,11 @@ df["Status cene"] = df.apply(status_cene, axis=1)
 df["Status količine"] = df.apply(status_kolicine, axis=1)
 
 # ==========================================
-# POSTAVITEV (Streamlit komponente)
+# POSTAVITEV
 # ==========================================
 col_levo, col_desno = st.columns([1.2, 1], gap="large")
 
 with col_levo:
-    # --- Info kartica ---
     with st.container(border=True):
         r1 = st.columns(3)
         r1[0].markdown(f"**RAČUN ŠT.**  \n{podatki_racun['Račun']}")
@@ -240,7 +298,7 @@ with col_levo:
 
         r2 = st.columns(3)
         r2[0].markdown("**DATUM RAČUNA**  \n28.08.2026")
-        r2[1].markdown(f"**NAROČILO KUPCА**  \n{podatki_racun.get('Naročilo', '-')}")
+        r2[1].markdown(f"**NAROČILO KUPCA**  \n{podatki_racun.get('Naročilo', '-')}")
         r2[2].markdown("**POGODBA**  \n460-1 (809005)/2026-24-16")
 
         r3 = st.columns(3)
@@ -248,7 +306,6 @@ with col_levo:
         r3[1].markdown("**DATUM VALUTE**  \n27.10.2026")
         r3[2].markdown("**ZNESEK ZA PLAČILO**  \n<span class='zelen-tekst' style='font-size:16px'>7.357,95 EUR</span>", unsafe_allow_html=True)
 
-    # --- Zavihki ---
     tab1, tab2, tab3, tab4 = st.tabs([
         "1 · Cene / popusti / DDV",
         "2 · Količine",
