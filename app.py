@@ -122,57 +122,42 @@ def parse_xml_invoice(file_path):
     return {"Račun": invoice_no, "Dobavitelj": supplier, "Naročilo": order_ref, "Postavke": items}
 
 def parse_pdf_narocilnica(file_path):
+    """Izvleče podatke iz PDF naročilnice po stolpcih tabele."""
     items = []
     polno_besedilo = ""
+
     with pdfplumber.open(file_path) as pdf:
         for page in pdf.pages:
-            besedilo = page.extract_text() or ""
-            polno_besedilo += besedilo + "\n"
+            polno_besedilo += (page.extract_text() or "") + "\n"
+
             for tabela in page.extract_tables():
                 for vrstica in tabela:
-                    if not vrstica:
+                    if not vrstica or len(vrstica) < 10:
                         continue
-                    niz = " ".join([str(c) for c in vrstica if c is not None])
-                    if "KOS" not in niz:
+
+                    # Vrstica mora imeti ident (6 števk) v stolpcu 2 in "KOS" v stolpcu 4
+                    ident = str(vrstica[2]).strip() if vrstica[2] else ""
+                    em = str(vrstica[4]).strip().upper() if vrstica[4] else ""
+                    if not re.fullmatch(r'\d{6}', ident) or em != "KOS":
                         continue
-                    m_id = re.search(r'\b(\d{6})\b', niz)
-                    if not m_id:
-                        continue
-                    sifra = m_id.group(1)
-                    m_kol = re.search(r'([\d\.,]+)\s*KOS', niz)
-                    kolicina = varen_float(m_kol.group(1)) if m_kol else 0.0
-                    cena = 0.0
-                    kos_i = None
-                    for i, c in enumerate(vrstica):
-                        if c and "KOS" in str(c).upper():
-                            kos_i = i
-                            break
-                    if kos_i is not None:
-                        for c in vrstica[kos_i+1:]:
-                            val = varen_float(c)
-                            if val > 0 and abs(val - 9.5) > 0.01:
-                                cena = val
-                                break
-                    naziv = ""
-                    for c in vrstica:
-                        if not c:
-                            continue
-                        cs = str(c).strip()
-                        if cs == sifra or "KOS" in cs.upper():
-                            continue
-                        if re.fullmatch(r'[\d\.,]+', cs):
-                            continue
-                        if len(cs) > 4:
-                            naziv = cs
-                            break
+
+                    naziv = str(vrstica[1]).strip() if vrstica[1] else ""
+                    kolicina = varen_float(vrstica[5])
+                    cena = varen_float(vrstica[6])
+                    popust = varen_float(vrstica[8])
+                    ddv = varen_float(vrstica[9])
+
                     items.append({
-                        "Šifra_N": sifra,
+                        "Šifra_N": ident,
                         "Naziv_N": naziv,
                         "Količina_N": kolicina,
                         "Cena_N": cena,
+                        "Popust_N": popust,
+                        "DDV_N": ddv,
                         "Kljuc": izloci_kljuc(naziv)
                     })
 
+    # Če extract_tables ne vrne nič (npr. skeniran PDF), uporabimo rezervno metodo
     if not items:
         for line in polno_besedilo.split('\n'):
             if "KOS" not in line:
@@ -185,6 +170,8 @@ def parse_pdf_narocilnica(file_path):
             if not m_kol:
                 continue
             kolicina = varen_float(m_kol.group(1))
+
+            # Poiščemo ceno za KOS (druga številka za KOS, ki ni DDV 9.5)
             po_kos = line.split("KOS", 1)[1]
             stevilke = re.findall(r'(\d+(?:[\.,]\d+)?)', po_kos)
             cena = 0.0
@@ -193,15 +180,20 @@ def parse_pdf_narocilnica(file_path):
                 if val > 0 and abs(val - 9.5) > 0.01:
                     cena = val
                     break
+
+            # Naziv
             pred_kos = line.split("KOS", 1)[0]
             naziv_raw = re.sub(r'^\s*\d+\s+', '', pred_kos)
             naziv_raw = re.sub(r'\b' + re.escape(sifra) + r'\b', '', naziv_raw)
             naziv_raw = re.sub(r'\s+[A-ZČŠŽ][A-ZČŠŽ\s]+$', '', naziv_raw).strip()
+
             items.append({
                 "Šifra_N": sifra,
                 "Naziv_N": naziv_raw,
                 "Količina_N": kolicina,
                 "Cena_N": cena,
+                "Popust_N": 0.0,
+                "DDV_N": 9.5,
                 "Kljuc": izloci_kljuc(naziv_raw)
             })
 
