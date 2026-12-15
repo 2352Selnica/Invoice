@@ -51,6 +51,7 @@ def varen_float(vrednost, privzeto=0.0):
         return privzeto
 
 def izloci_kljuc(naziv):
+    """Iz naziva izlušči enoličen ključ za parjenje (tip + jakost)."""
     if not naziv:
         return ""
     s = str(naziv).lower()
@@ -64,7 +65,6 @@ def izloci_kljuc(naziv):
     return s.split()[0] if s.split() else ""
 
 def je_ovojnica(root):
-    """Preveri, ali je XML ovojnica (envelope) namesto pravega računa."""
     tag = root.tag.lower()
     return tag.endswith("envelope") or root.find(".//sender") is not None
 
@@ -75,7 +75,6 @@ def parse_xml_invoice(file_path):
     except ET.ParseError:
         with open(file_path, 'rb') as f:
             xml_data = f.read()
-        # Odstranimo BOM, če je prisoten
         if xml_data.startswith(b'\xef\xbb\xbf'):
             xml_data = xml_data[3:]
         xml_str = xml_data.decode('utf-8', errors='replace')
@@ -85,7 +84,6 @@ def parse_xml_invoice(file_path):
     root = tree.getroot()
 
     if je_ovojnica(root):
-        # Ovojnica – poskusimo izluščiti external_doc_id in opozoriti
         ext_id = root.findtext('.//external_doc_id', default="")
         return {
             "Napaka": "ovojnica",
@@ -114,7 +112,7 @@ def parse_xml_invoice(file_path):
 
         items.append({
             "Šifra": sifra,
-            "Naziv": naziv,
+            "Naziv_R": naziv,
             "Količina_R": kolicina,
             "Cena_R": cena,
             "Popust_R": popust,
@@ -175,7 +173,6 @@ def parse_pdf_narocilnica(file_path):
                         "Kljuc": izloci_kljuc(naziv)
                     })
 
-    # Rezervno branje po vrsticah, če tabele niso vrnile nič
     if not items:
         for line in polno_besedilo.split('\n'):
             if "KOS" not in line:
@@ -244,7 +241,6 @@ with open(path_narocilnica, "wb") as f:
 
 podatki_racun = parse_xml_invoice(path_racun)
 
-# Če je uporabnik naložil ovojnico, prikažemo jasno opozorilo in ustavimo
 if podatki_racun.get("Napaka") == "ovojnica":
     st.error("❌ " + podatki_racun["Sporocilo"])
     st.info("💡 Namig: v mapi poleg ovojnice je priložen XML račun (`racun_2026_1299.xml` oz. `2_3189384.xml`). Naložite tistega.")
@@ -262,20 +258,34 @@ if df_narocilnica.empty:
     st.error("PDF naročilnica ne vsebuje prepoznanih postavk. Preverite, ali je PDF skeniran (slika) ali vsebuje besedilo.")
     st.stop()
 
+# Združimo po Kljuc (brez dvojnih končnic)
 df = pd.merge(df_racun, df_narocilnica, on="Kljuc", how="outer", suffixes=("_R", "_N"))
-df["Naziv"] = df["Naziv_R"].fillna(df["Naziv_N"])
-df["Popust_N"] = df.get("Popust_N", df.get("Popust_R", 0))
-df["DDV_N"] = df.get("DDV_N", df.get("DDV_R", 0))
+
+# Poskrbimo, da stolpca Naziv_R in Naziv_N vedno obstajata
+if "Naziv_R" not in df.columns:
+    df["Naziv_R"] = df.get("Naziv_N", "")
+if "Naziv_N" not in df.columns:
+    df["Naziv_N"] = df.get("Naziv_R", "")
+
+df["Naziv_R"] = df["Naziv_R"].fillna("")
+df["Naziv_N"] = df["Naziv_N"].fillna("")
+df["Naziv"] = df["Naziv_R"].where(df["Naziv_R"] != "", df["Naziv_N"])
+
+# Privzeti vrednosti za popust N in DDV N, če jih PDF ne vrne
+if "Popust_N" not in df.columns:
+    df["Popust_N"] = df.get("Popust_R", 0)
+if "DDV_N" not in df.columns:
+    df["DDV_N"] = df.get("DDV_R", 0)
 
 def status_cene(row):
-    if pd.isna(row["Cena_R"]) or pd.isna(row["Cena_N"]):
+    if pd.isna(row.get("Cena_R")) or pd.isna(row.get("Cena_N")):
         return "❌ Manjka"
     if abs(row["Cena_R"] - row["Cena_N"]) < 0.05:
         return "✅ Skladno"
     return f"❌ Razlika ({row['Cena_R'] - row['Cena_N']:+.4f} €)"
 
 def status_kolicine(row):
-    if pd.isna(row["Količina_R"]) or pd.isna(row["Količina_N"]):
+    if pd.isna(row.get("Količina_R")) or pd.isna(row.get("Količina_N")):
         return "❌ Manjka"
     if abs(row["Količina_R"] - row["Količina_N"]) < 0.001:
         return "✅ Skladno"
@@ -316,7 +326,7 @@ with col_levo:
     with tab1:
         st.markdown("### Primerjava: Račun ↔ Naročilnica")
         df_cene = pd.DataFrame({
-            "Šifra": df["Šifra"],
+            "Šifra": df.get("Šifra", ""),
             "Naziv": df["Naziv"],
             "Cena R (€)": df["Cena_R"].round(2),
             "Cena N (€)": df["Cena_N"].round(2),
@@ -332,7 +342,7 @@ with col_levo:
     with tab2:
         st.markdown("### Primerjava: Račun ↔ Prevzemnica (PRE-2026-0442)")
         df_kol = pd.DataFrame({
-            "Šifra": df["Šifra"],
+            "Šifra": df.get("Šifra", ""),
             "Naziv": df["Naziv"],
             "Količina R": df["Količina_R"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
             "Količina N": df["Količina_N"].apply(lambda x: f"{int(x)} KOM" if pd.notna(x) else ""),
